@@ -5,6 +5,7 @@ from core.config import (
     SHOP_ITEMS,
 )
 from core.enums import EquipSlot, GamePhase, HealthStatus, StatType
+from core.generator import generate_battlefield
 from core.models import DomainEvent, Equipment, GameState
 from core.progression import check_and_apply_promotion, grant_exp
 
@@ -32,24 +33,31 @@ def enter_intermission(state: GameState) -> list[DomainEvent]:
 
 def advance_to_next_campaign(state: GameState, next_campaign_index: int) -> list[DomainEvent]:
     events: list[DomainEvent] = []
-    if next_campaign_index >= len(CAMPAIGNS):
+    if next_campaign_index >= 5:
         state.campaign.phase = GamePhase.COMPLETED
         events.append(DomainEvent("ALL_CAMPAIGNS_COMPLETED", {}))
         return events
 
-    next_camp = CAMPAIGNS[next_campaign_index]
-    state.campaign.name = next_camp["name"]
+    camp_name, ally_gauge, enemy_mod, sector = generate_battlefield(next_campaign_index)
+    state.campaign.name = camp_name
     state.campaign.day = 1
     state.campaign.turn = 1
-    state.campaign.ally_gauge = next_camp["ally_gauge"]
-    state.campaign.enemy_defense_mod = next_camp["enemy_defense_mod"]
+    state.campaign.ally_gauge = ally_gauge
+    state.campaign.enemy_defense_mod = enemy_mod
     state.campaign.phase = GamePhase.BATTLE
+    state.campaign.sector = sector
 
+    # 戦死・重傷の仲間を除外し、最小3名（または階級上限）まで新兵を補充
+    state.squad = [
+        m for m in state.squad if m.status in (HealthStatus.HEALTHY, HealthStatus.LIGHT_INJURY)
+    ]
     for m in state.squad:
-        if m.status in (HealthStatus.LIGHT_INJURY, HealthStatus.HEAVY_INJURY):
-            m.status = HealthStatus.HEALTHY
+        m.status = HealthStatus.HEALTHY
 
-    events.append(DomainEvent("NEXT_CAMPAIGN_STARTED", {"name": state.campaign.name}))
+    from core.progression import replenish_squad_for_rank
+    replenish_squad_for_rank(state, events)
+
+    events.append(DomainEvent("NEXT_CAMPAIGN_STARTED", {"name": camp_name}))
     return events
 
 

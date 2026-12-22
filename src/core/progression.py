@@ -1,7 +1,7 @@
 from core.config import RANK_SPECS, meets_rank_stat_requirement
-from core.enums import HealthStatus, StatType
-from core.models import DomainEvent, GameState, Player, SquadMember
-
+from core.enums import StatType
+from core.generator import generate_random_soldier
+from core.models import DomainEvent, GameState, Player
 
 def grant_exp(player: Player, stat_key: StatType, amount: int, events: list[DomainEvent]) -> None:
     player.exp[stat_key] = player.exp.get(stat_key, 0) + amount
@@ -16,25 +16,29 @@ def grant_exp(player: Player, stat_key: StatType, amount: int, events: list[Doma
             )
         )
 
-
 def replenish_squad_for_rank(state: GameState, events: list[DomainEvent]) -> None:
     spec = RANK_SPECS[state.player.rank]
     max_subordinates = max(0, spec.squad_max - 1)
     current_count = len(state.squad)
     if current_count < max_subordinates:
         added = max_subordinates - current_count
-        for i in range(1, added + 1):
-            state.squad.append(
-                SquadMember(
-                    name=f"補充兵#{current_count + i}",
-                    status=HealthStatus.HEALTHY,
-                    skill=0,
-                )
-            )
+        used_names = {m.name for m in state.squad}
+        new_names: list[str] = []
+        for _ in range(added):
+            soldier = generate_random_soldier(used_names=used_names)
+            used_names.add(soldier.name)
+            state.squad.append(soldier)
+            new_names.append(f"{soldier.name}({soldier.rank_title})")
         events.append(
-            DomainEvent("SQUAD_REPLENISHED", {"added": added, "total": max_subordinates})
+            DomainEvent(
+                "SQUAD_REPLENISHED",
+                {
+                    "added": added,
+                    "total": max_subordinates,
+                    "names": "、".join(new_names),
+                },
+            )
         )
-
 
 def check_and_apply_promotion(state: GameState, events: list[DomainEvent]) -> None:
     p = state.player
@@ -62,4 +66,3 @@ def check_and_apply_promotion(state: GameState, events: list[DomainEvent]) -> No
                 {"req_merit": spec.req_merit, "req_desc": spec.req_desc},
             )
         )
-

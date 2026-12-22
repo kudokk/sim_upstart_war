@@ -1,5 +1,5 @@
-from core.config import CAMPAIGNS
 from core.enums import EquipSlot, GamePhase, HealthStatus, NpcRole, StatType
+from core.generator import generate_battlefield, generate_initial_squad
 from core.models import ActiveOrder, Campaign, Equipment, GameState, Npc, Player
 
 def create_initial_npcs() -> list[Npc]:
@@ -78,19 +78,20 @@ def create_new_game(player_name: str = "カイン") -> GameState:
         },
     )
 
-    first = CAMPAIGNS[0]
+    camp_name, ally_gauge, enemy_mod, sector = generate_battlefield(0)
     campaign = Campaign(
-        name=first["name"],
+        name=camp_name,
         day=1,
         turn=1,
-        ally_gauge=first["ally_gauge"],
-        enemy_defense_mod=first["enemy_defense_mod"],
+        ally_gauge=ally_gauge,
+        enemy_defense_mod=enemy_mod,
         phase=GamePhase.BATTLE,
+        sector=sector,
     )
 
     return GameState(
         player=player,
-        squad=[],
+        squad=generate_initial_squad(),
         campaign=campaign,
         npcs=create_initial_npcs(),
         active_order=ActiveOrder(),

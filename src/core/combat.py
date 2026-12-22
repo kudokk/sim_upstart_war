@@ -1,6 +1,7 @@
 from core.config import BATTLE_CFG, RANK_SPECS
 from core.dice import DiceRoller, evaluate_action
 from core.enums import EquipSlot, HealthStatus, OrderType, OutcomeType, StatType
+from core.generator import update_battlefield_sector
 from core.models import DomainEvent, GameState, Player, SquadMember, TurnResult
 from core.npc import (
     apply_merit_theft_if_any,
@@ -38,7 +39,10 @@ def apply_squad_casualties(
         else:
             victim.status = HealthStatus.DEAD
         events.append(
-            DomainEvent("SQUAD_CASUALTY", {"name": victim.name, "status": victim.status.value})
+            DomainEvent(
+                "SQUAD_CASUALTY",
+                {"name": f"{victim.name}({victim.rank_title})", "status": victim.status.value},
+            )
         )
 
 def resolve_player_hit_check(
@@ -104,7 +108,6 @@ def step_battle_turn(
     c = state.campaign
     events: list[DomainEvent] = []
 
-    # 強制命令（無茶命令）のDC加算と、戦友による援護ボーナスを反映
     active_order = state.active_order
     effective_dc = target_dc + active_order.dc_penalty
     comrade_bonus = get_comrade_assist_bonus(state)
@@ -153,7 +156,6 @@ def step_battle_turn(
         apply_equipment_wear(p, EquipSlot.SHIELD, rng.randint(25, 45), events)
         apply_squad_casualties(rng, state.squad, rng.randint(1, 2), events)
 
-    # 無茶命令を達成した場合は特別武功ボーナス(+2)、失敗時は叱責
     if active_order.order_type != OrderType.NONE:
         if roll.success:
             raw_merit += 2
@@ -165,7 +167,6 @@ def step_battle_turn(
                 DomainEvent("ORDER_FAILED", {"officer": active_order.issuer_name})
             )
 
-    # 貴族上官による功績の横取り判定
     merit_gain = apply_merit_theft_if_any(rng, state, raw_merit, events)
     p.merit += merit_gain
 
@@ -189,9 +190,11 @@ def step_battle_turn(
     total_delta = round(local_impact + macro_delta, 1)
     c.ally_gauge = max(0.0, min(100.0, round(c.ally_gauge + total_delta, 1)))
 
+    # 周辺戦況（左右翼・戦線の様子）を動的に更新
+    update_battlefield_sector(c.sector, c.ally_gauge, macro_code)
+
     check_and_apply_promotion(state, events)
 
-    # 生存・戦闘継続中であれば次ターンの上官命令を抽選
     if p.status != HealthStatus.DEAD and 0.0 < c.ally_gauge < 100.0:
         roll_next_turn_order(rng, state, events)
 

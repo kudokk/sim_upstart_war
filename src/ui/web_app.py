@@ -22,15 +22,37 @@ from core.npc import interact_with_comrade, lobby_noble_officer
 from data.storage import load_game, save_game
 from ui.formatter import format_event, format_macro_message
 
+def _build_opening_prologue(state: GameState) -> str:
+    p = state.player
+    c = state.campaign
+    sec = c.sector
+    rank_name = RANK_SPECS[p.rank].name
+    enemy_gauge = round(100.0 - c.ally_gauge, 1)
+    mates = "、".join(f"{m.name}（{m.rank_title}）" for m in state.squad) or "なし"
+
+    return (
+        f"【序章・戦場ブリーフィング】  \n"
+        f"ヴァルハリア王国とガレリア帝国の全面戦争は激化の一途を辿っていた。"
+        f"徴兵令によって駆り出された{p.age}歳の元農民『{p.name}』は、十分な訓練も受けぬまま{rank_name}として最前線の槍衾に放り込まれる。  \n  \n"
+        f"■ 現在の戦場：{c.name}（第{c.day}日・開戦直前）  \n"
+        f"■ 地形・天候：{sec.terrain} ／ {sec.weather}  \n"
+        f"■ 初期戦況：ヴァルハリア王国軍 {c.ally_gauge}% ／ ガレリア帝国軍 {enemy_gauge}%  \n"
+        f"■ 周辺状況：{sec.left_flank} ｜ {sec.right_flank} ｜ 正面敵：{sec.enemy_unit}  \n"
+        f"■ 所属分隊の仲間：{mates}  \n"
+        f"中隊長ヴァレンティヌス子爵は平民兵を消耗品として前線へ押し出しており、現場はダリウス軍曹の怒号と新兵たちの荒い息遣いに満ちている。  \n"
+        f"まずは同郷の戦友バルドや分隊の仲間と共に初陣を生き残り、武功と識字を積み上げて成り上がれ。"
+    )
+
+
 def init_session() -> None:
     if "state" not in st.session_state:
         st.session_state.state = create_new_game("カイン")
     if "logs" not in st.session_state:
         st.session_state.logs = [
-            "⚔ 徴募兵『カイン（17歳・元農民・二等槍兵）』の戦場生活が始まった。まずは生き残り、武功と識字を積み上げて成り上がれ。"
+            f"[開始] 徴募兵『{st.session_state.state.player.name}（17歳・元農民・二等槍兵）』の戦場生活が始まった。"
         ]
     if "last_narration" not in st.session_state:
-        st.session_state.last_narration = ""
+        st.session_state.last_narration = _build_opening_prologue(st.session_state.state)
     if "last_result" not in st.session_state:
         st.session_state.last_result = None
 
@@ -106,6 +128,22 @@ def render_sidebar(state: GameState) -> None:
                 for m in state.squad:
                     st.markdown(f"- {m.name}｜**{m.status.value}**（練度 {m.skill}）")
 
+        squad_label = (
+            f"直属指揮部隊（上限 {rank_info.squad_max}名）"
+            if p.rank >= 3
+            else "所属分隊の仲間（第2小隊・第1分隊）"
+        )
+        with st.expander(squad_label, expanded=True):
+            if not state.squad:
+                st.caption("現在同隊の生存兵なし")
+            else:
+                for m in state.squad:
+                    st.markdown(
+                        f"- **{m.name}** [{m.rank_title}]｜**{m.status.value}**（練度 {m.skill}）"
+                        f"<span class='npc-note'>{m.trait}</span>",
+                        unsafe_allow_html=True,
+                    )
+
         st.divider()
         c_save, c_load = st.columns(2)
         if c_save.button("セーブ", use_container_width=True):
@@ -122,9 +160,10 @@ def render_sidebar(state: GameState) -> None:
         with st.expander("新規ゲームからやり直す", expanded=False):
             new_name = st.text_input("主人公名", value="カイン")
             if st.button("新規開始（二等槍兵・武功0）", type="secondary", use_container_width=True):
-                st.session_state.state = create_new_game(new_name.strip() or "カイン")
-                st.session_state.logs = [f"[開始] 徴募兵『{new_name}』の新たな戦場生活が始まった。"]
-                st.session_state.last_narration = ""
+                new_state = create_new_game(new_name.strip() or "カイン")
+                st.session_state.state = new_state
+                st.session_state.logs = [f"[開始] 徴募兵『{new_state.player.name}』の新たな戦場生活が始まった。"]
+                st.session_state.last_narration = _build_opening_prologue(new_state)
                 st.session_state.last_result = None
                 st.rerun()
 
@@ -133,7 +172,7 @@ def render_battle_view(state: GameState) -> None:
 
     if state.player.status == HealthStatus.DEAD:
         st.error(
-            f"💀【戦死】{state.player.name}は戦場に散った……。最終階級：{RANK_SPECS[state.player.rank].name}（累計武功 {state.player.merit}pt）"
+            f"【戦死】{state.player.name}は戦場に散った……。最終階級：{RANK_SPECS[state.player.rank].name}（累計武功 {state.player.merit}pt）"
         )
         return
     if c.ally_gauge <= 0.0:
@@ -143,13 +182,28 @@ def render_battle_view(state: GameState) -> None:
         _append_events(enter_intermission(state))
         st.rerun()
 
-    st.header(f"⚔ {c.name}")
+    st.header(c.name)
     st.caption(f"戦役 第{c.day}日 ／ 第{c.turn}ターン")
+
+    # 周辺戦況・環境パネル
+    sec = c.sector
+    st.markdown(
+        f"""
+        <div class="status-grid">
+            <div><b>地形</b>: {sec.terrain}</div>
+            <div><b>天候</b>: {sec.weather}</div>
+            <div><b>{sec.left_flank}</b></div>
+            <div><b>{sec.right_flank}</b></div>
+            <div style="grid-column: span 2;"><b>正面敵部隊</b>: {sec.enemy_unit} ／ <i>{sec.frontline_note}</i></div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
     # 上官からの強制命令（無茶命令）バナー表示
     if state.active_order.order_type != OrderType.NONE:
         st.warning(
-            f"📜 **【{state.active_order.order_type.value}】** 発令者：{state.active_order.issuer_name}\n\n"
+            f"📜 **【{state.active_order.order_type.value}】** 発令者：{state.active_order.issuer_name}  \n  \n"
             f"{state.active_order.description}"
         )
 
@@ -232,25 +286,25 @@ def render_intermission_view(state: GameState) -> None:
 
     st.subheader("日数を消費する行動（1日経過）")
     b1, b2, b3, b4 = st.columns(4)
-    if b1.button("徹底休養・治療\n(疲労回復・傷治癒)", use_container_width=True):
+    if b1.button("徹底休養・治療  \n(疲労回復・傷治癒)", use_container_width=True):
         _append_events(action_rest_and_heal(state))
         st.rerun()
-    if b2.button("識字・軍略学習\n(昇進条件・知略強化)", use_container_width=True):
+    if b2.button("識字・軍略学習  \n(昇進条件・知略強化)", use_container_width=True):
         _append_events(action_study_literacy_and_tactics(state))
         st.rerun()
-    if b3.button("個人鍛錬\n(白兵・耐久強化)", use_container_width=True):
+    if b3.button("個人鍛錬  \n(白兵・耐久強化)", use_container_width=True):
         _append_events(action_train_combat_and_command(state, "combat"))
         st.rerun()
-    if b4.button("分隊連携訓練\n(指揮・部下練度強化)", use_container_width=True):
+    if b4.button("分隊連携訓練  \n(指揮・部下練度強化)", use_container_width=True):
         _append_events(action_train_combat_and_command(state, "command"))
         st.rerun()
 
     st.subheader("野営地での交流・政治工作（1日経過）")
     n1, n2 = st.columns(2)
-    if n1.button("戦友と焚き火で語らう\n(信頼度+15 / 疲労-15 / 交渉経験)", use_container_width=True):
+    if n1.button("戦友と焚き火で語らう  \n(信頼度+15 / 疲労-15 / 交渉経験)", use_container_width=True):
         _append_events(interact_with_comrade(state))
         st.rerun()
-    if n2.button("貴族上官へ具申・付け届け\n(銅貨3枚消費 / 信頼度UP / 横取り対策)", use_container_width=True):
+    if n2.button("貴族上官へ具申・付け届け  \n(銅貨3枚消費 / 信頼度UP / 横取り対策)", use_container_width=True):
         _append_events(lobby_noble_officer(state))
         st.rerun()
 

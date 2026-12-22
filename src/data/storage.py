@@ -12,6 +12,7 @@ from core.enums import (
 from core.factories import create_initial_npcs
 from core.models import (
     ActiveOrder,
+    BattlefieldSector,
     Campaign,
     Equipment,
     GameState,
@@ -20,7 +21,7 @@ from core.models import (
     SquadMember,
 )
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 def save_game(state: GameState, filepath: str = "save_data.json") -> None:
     payload = {
@@ -53,11 +54,27 @@ def load_game(filepath: str = "save_data.json") -> GameState:
     )
 
     squad = [
-        SquadMember(name=m["name"], status=HealthStatus(m["status"]), skill=m["skill"])
+        SquadMember(
+            name=m["name"],
+            status=HealthStatus(m["status"]),
+            skill=m["skill"],
+            rank_title=m.get("rank_title", "二等槍兵"),
+            trait=m.get("trait", "徴募兵"),
+        )
         for m in data["squad"]
     ]
 
     c_raw = data["campaign"]
+    sec_raw = c_raw.get("sector", {})
+    sector = BattlefieldSector(
+        terrain=sec_raw.get("terrain", "ぬかるんだ平原"),
+        weather=sec_raw.get("weather", "曇天・小雨"),
+        left_flank=sec_raw.get("left_flank", "左翼（第1小隊）：膠着状態"),
+        right_flank=sec_raw.get("right_flank", "右翼（第3小隊）：膠着状態"),
+        enemy_unit=sec_raw.get("enemy_unit", "帝国軍・第4重装槍兵大隊"),
+        frontline_note=sec_raw.get("frontline_note", "両軍の槍衾が至近距離で睨み合っている。"),
+    )
+
     campaign = Campaign(
         name=c_raw["name"],
         day=c_raw["day"],
@@ -65,6 +82,7 @@ def load_game(filepath: str = "save_data.json") -> GameState:
         ally_gauge=c_raw["ally_gauge"],
         enemy_defense_mod=c_raw["enemy_defense_mod"],
         phase=GamePhase(c_raw["phase"]),
+        sector=sector,
     )
 
     if "npcs" in data and data["npcs"]:

@@ -36,6 +36,8 @@ class SquadMember:
     name: str
     status: HealthStatus
     skill: int
+    rank_title: str = "二等槍兵"
+    trait: str = "徴募兵"
 
 @dataclass
 class Npc:
@@ -43,8 +45,8 @@ class Npc:
     name: str
     title: str
     role: NpcRole
-    trust: int          # -100 〜 +100（信頼度・好感度）
-    greed: int          # 0 〜 10（功績横取り・保身傾向）
+    trust: int
+    greed: int
     status: HealthStatus = HealthStatus.HEALTHY
     note: str = ""
 
@@ -56,6 +58,15 @@ class ActiveOrder:
     dc_penalty: int = 0
 
 @dataclass
+class BattlefieldSector:
+    terrain: str
+    weather: str
+    left_flank: str
+    right_flank: str
+    enemy_unit: str
+    frontline_note: str
+
+@dataclass
 class Campaign:
     name: str
     day: int
@@ -63,6 +74,16 @@ class Campaign:
     ally_gauge: float
     enemy_defense_mod: int
     phase: GamePhase
+    sector: BattlefieldSector = field(
+        default_factory=lambda: BattlefieldSector(
+            terrain="ぬかるんだ平原",
+            weather="曇天・小雨",
+            left_flank="第1小隊：膠着状態",
+            right_flank="第3小隊：敵の圧力を受けて後退気味",
+            enemy_unit="帝国軍・第4徴募槍兵大隊",
+            frontline_note="両軍の槍衾が至近距離で睨み合っている。",
+        )
+    )
 
 @dataclass
 class GameState:
