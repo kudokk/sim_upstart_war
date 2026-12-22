@@ -4,17 +4,17 @@ from core.enums import (
     EquipSlot,
     GamePhase,
     HealthStatus,
+    NpcRole,
+    OrderType,
     OutcomeType,
     StatType,
 )
-
 
 @dataclass
 class Equipment:
     name: str
     wear: int = 0
     broken: bool = False
-
 
 @dataclass
 class Player:
@@ -31,13 +31,29 @@ class Player:
     equipment: dict[EquipSlot, Equipment]
     items: dict[str, Any]
 
-
 @dataclass
 class SquadMember:
     name: str
     status: HealthStatus
     skill: int
 
+@dataclass
+class Npc:
+    npc_id: str
+    name: str
+    title: str
+    role: NpcRole
+    trust: int          # -100 〜 +100（信頼度・好感度）
+    greed: int          # 0 〜 10（功績横取り・保身傾向）
+    status: HealthStatus = HealthStatus.HEALTHY
+    note: str = ""
+
+@dataclass
+class ActiveOrder:
+    order_type: OrderType = OrderType.NONE
+    issuer_name: str = ""
+    description: str = ""
+    dc_penalty: int = 0
 
 @dataclass
 class Campaign:
@@ -48,19 +64,18 @@ class Campaign:
     enemy_defense_mod: int
     phase: GamePhase
 
-
 @dataclass
 class GameState:
     player: Player
     squad: list[SquadMember]
     campaign: Campaign
-
+    npcs: list[Npc] = field(default_factory=list)
+    active_order: ActiveOrder = field(default_factory=ActiveOrder)
 
 @dataclass(frozen=True)
 class DomainEvent:
     code: str
     params: dict[str, Any] = field(default_factory=dict)
-
 
 @dataclass(frozen=True)
 class RollBreakdown:
@@ -75,7 +90,6 @@ class RollBreakdown:
     target_dc: int
     success: bool
     friction: bool
-
 
 @dataclass(frozen=True)
 class TurnResult:

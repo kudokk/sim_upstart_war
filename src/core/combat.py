@@ -1,9 +1,13 @@
 from core.config import BATTLE_CFG, RANK_SPECS
 from core.dice import DiceRoller, evaluate_action
-from core.enums import EquipSlot, HealthStatus, OutcomeType, StatType
+from core.enums import EquipSlot, HealthStatus, OrderType, OutcomeType, StatType
 from core.models import DomainEvent, GameState, Player, SquadMember, TurnResult
+from core.npc import (
+    apply_merit_theft_if_any,
+    get_comrade_assist_bonus,
+    roll_next_turn_order,
+)
 from core.progression import check_and_apply_promotion, grant_exp
-
 
 def apply_equipment_wear(
     player: Player, slot: EquipSlot, amount: int, events: list[DomainEvent]
@@ -16,7 +20,6 @@ def apply_equipment_wear(
         eq.wear = 100
         eq.broken = True
         events.append(DomainEvent("EQUIP_BROKEN", {"slot": slot.value, "name": eq.name}))
-
 
 def apply_squad_casualties(
     roller: DiceRoller, squad: list[SquadMember], count: int, events: list[DomainEvent]
@@ -37,7 +40,6 @@ def apply_squad_casualties(
         events.append(
             DomainEvent("SQUAD_CASUALTY", {"name": victim.name, "status": victim.status.value})
         )
-
 
 def resolve_player_hit_check(
     roller: DiceRoller, player: Player, events: list[DomainEvent]
@@ -69,7 +71,6 @@ def resolve_player_hit_check(
     else:
         events.append(DomainEvent("PLAYER_EVADED", {"roll": hit_roll}))
 
-
 def use_field_first_aid(state: GameState) -> list[DomainEvent]:
     p = state.player
     events: list[DomainEvent] = []
@@ -90,7 +91,6 @@ def use_field_first_aid(state: GameState) -> list[DomainEvent]:
         events.append(DomainEvent("NO_AID_AVAILABLE", {}))
     return events
 
-
 def step_battle_turn(
     state: GameState,
     action_text: str,
@@ -104,16 +104,24 @@ def step_battle_turn(
     c = state.campaign
     events: list[DomainEvent] = []
 
-    roll = evaluate_action(rng, p, state.squad, stat_key, target_dc, tactic_bonus)
+    # 強制命令（無茶命令）のDC加算と、戦友による援護ボーナスを反映
+    active_order = state.active_order
+    effective_dc = target_dc + active_order.dc_penalty
+    comrade_bonus = get_comrade_assist_bonus(state)
+    if comrade_bonus > 0:
+        events.append(DomainEvent("COMRADE_ASSIST", {"bonus": comrade_bonus}))
+
+    roll = evaluate_action(
+        rng, p, state.squad, stat_key, effective_dc, tactic_bonus + comrade_bonus
+    )
     war_cap = RANK_SPECS[p.rank].war_cap
 
-    merit_gain = 0
+    raw_merit = 0
     local_impact = 0.0
 
     if roll.success and not roll.friction:
         outcome = OutcomeType.CRITICAL_SUCCESS
-        merit_gain = rng.randint(4, 6)
-        p.merit += merit_gain
+        raw_merit = rng.randint(4, 6)
         grant_exp(p, stat_key, 15, events)
         local_impact = min(war_cap, round(rng.uniform(2.0, 3.5), 1))
         p.fatigue = min(100, p.fatigue + rng.randint(12, 18))
@@ -122,8 +130,7 @@ def step_battle_turn(
 
     elif roll.success and roll.friction:
         outcome = OutcomeType.SUCCESS_WITH_FRICTION
-        merit_gain = rng.randint(3, 4)
-        p.merit += merit_gain
+        raw_merit = rng.randint(3, 4)
         grant_exp(p, stat_key, 10, events)
         local_impact = min(war_cap, round(rng.uniform(1.0, 2.5), 1))
         p.fatigue = min(100, p.fatigue + rng.randint(18, 25))
@@ -145,6 +152,22 @@ def step_battle_turn(
         apply_equipment_wear(p, EquipSlot.MAIN_WEAPON, rng.randint(15, 30), events)
         apply_equipment_wear(p, EquipSlot.SHIELD, rng.randint(25, 45), events)
         apply_squad_casualties(rng, state.squad, rng.randint(1, 2), events)
+
+    # 無茶命令を達成した場合は特別武功ボーナス(+2)、失敗時は叱責
+    if active_order.order_type != OrderType.NONE:
+        if roll.success:
+            raw_merit += 2
+            events.append(
+                DomainEvent("ORDER_FULFILLED", {"officer": active_order.issuer_name})
+            )
+        else:
+            events.append(
+                DomainEvent("ORDER_FAILED", {"officer": active_order.issuer_name})
+            )
+
+    # 貴族上官による功績の横取り判定
+    merit_gain = apply_merit_theft_if_any(rng, state, raw_merit, events)
+    p.merit += merit_gain
 
     resolve_player_hit_check(rng, p, events)
 
@@ -168,6 +191,10 @@ def step_battle_turn(
 
     check_and_apply_promotion(state, events)
 
+    # 生存・戦闘継続中であれば次ターンの上官命令を抽選
+    if p.status != HealthStatus.DEAD and 0.0 < c.ally_gauge < 100.0:
+        roll_next_turn_order(rng, state, events)
+
     result = TurnResult(
         turn_number=c.turn,
         action_text=action_text,
@@ -184,4 +211,3 @@ def step_battle_turn(
     )
     c.turn += 1
     return result
-

@@ -1,7 +1,46 @@
 from core.config import CAMPAIGNS
-from core.enums import EquipSlot, GamePhase, HealthStatus, StatType
-from core.models import Campaign, Equipment, GameState, Player
+from core.enums import EquipSlot, GamePhase, HealthStatus, NpcRole, StatType
+from core.models import ActiveOrder, Campaign, Equipment, GameState, Npc, Player
 
+def create_initial_npcs() -> list[Npc]:
+    return [
+        Npc(
+            npc_id="noble_valerius",
+            name="ヴァレンティヌス子爵",
+            title="第3中隊長・貴族将校",
+            role=NpcRole.NOBLE_OFFICER,
+            trust=-15,
+            greed=8,
+            note="平民兵を消耗品と見なし、無茶な命令と武功の横取りを行う。",
+        ),
+        Npc(
+            npc_id="nco_darius",
+            name="ダリウス軍曹",
+            title="第2小隊長・叩き上げ",
+            role=NpcRole.VETERAN_NCO,
+            trust=10,
+            greed=1,
+            note="歴戦の古参兵。無謀な行動は叱責するが、生き残れば正当に評価する。",
+        ),
+        Npc(
+            npc_id="comrade_bard",
+            name="バルド",
+            title="同郷の徴募槍兵（18歳）",
+            role=NpcRole.COMRADE,
+            trust=25,
+            greed=0,
+            note="同じ村から徴兵された戦友。信頼を深めると戦場で背中を守ってくれる。",
+        ),
+        Npc(
+            npc_id="enemy_georg",
+            name="ゲオルク大隊長",
+            title="帝国軍・鉄壁重装歩兵大隊長",
+            role=NpcRole.ENEMY_COMMANDER,
+            trust=-80,
+            greed=2,
+            note="王国軍の前線を幾度も粉砕した帝国の猛将。",
+        ),
+    ]
 
 def create_new_game(player_name: str = "カイン") -> GameState:
     player = Player(
@@ -49,4 +88,10 @@ def create_new_game(player_name: str = "カイン") -> GameState:
         phase=GamePhase.BATTLE,
     )
 
-    return GameState(player=player, squad=[], campaign=campaign)
+    return GameState(
+        player=player,
+        squad=[],
+        campaign=campaign,
+        npcs=create_initial_npcs(),
+        active_order=ActiveOrder(),
+    )

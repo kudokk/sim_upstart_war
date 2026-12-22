@@ -1,9 +1,8 @@
 from google.genai import types
-from ai.client import DEFAULT_MODEL, get_gemini_client
+from ai.client import generate_with_fallback, get_gemini_client
 from core.config import RANK_SPECS
 from core.models import GameState, TurnResult
 from ui.formatter import format_event, format_macro_message
-
 
 def build_narration_prompt(state: GameState, result: TurnResult) -> str:
     p = state.player
@@ -32,14 +31,25 @@ def build_narration_prompt(state: GameState, result: TurnResult) -> str:
         f"■ 確定イベント:\n{events_text}"
     )
 
+def _build_local_narration(state: GameState, result: TurnResult) -> str:
+    p = state.player
+    rank_name = RANK_SPECS[p.rank].name
+    macro_text = format_macro_message(result.macro_code, result.macro_delta)
+    event_lines = [format_event(e) for e in result.events]
+    event_summary = " ".join(event_lines) if event_lines else "特筆すべき被害や昇進はなかった。"
+
+    return (
+        f"硝煙と泥濘が渦巻く{state.campaign.name}、第{result.turn_number}合目。"
+        f"{rank_name}・{p.name}は「{result.action_text}」を敢行した。"
+        f"結果は【{result.outcome.value}】（達成値 {result.roll.total}／目標 {result.roll.target_dc}）。"
+        f"周囲では{macro_text} {event_summary}"
+        f"（現在の自軍優勢ゲージ：{result.new_ally_gauge}%）"
+    )
 
 def generate_battle_narration(state: GameState, result: TurnResult) -> str:
     client = get_gemini_client()
     if client is None:
-        return (
-            "（※GEMINI_API_KEY が未設定のため、AI小説描写をスキップしました。\n"
-            "環境変数に GEMINI_API_KEY を設定すると、ここに戦場小説風の描写が自動生成されます。）"
-        )
+        return _build_local_narration(state, result)
 
     system_instruction = (
         "あなたは硬派な戦記小説の語り手です。渡された【確定結果】と【確定イベント】のみに基づき、"
@@ -48,8 +58,8 @@ def generate_battle_narration(state: GameState, result: TurnResult) -> str:
     )
 
     try:
-        response = client.models.generate_content(
-            model=DEFAULT_MODEL,
+        response = generate_with_fallback(
+            client=client,
             contents=build_narration_prompt(state, result),
             config=types.GenerateContentConfig(
                 system_instruction=system_instruction,
@@ -57,5 +67,5 @@ def generate_battle_narration(state: GameState, result: TurnResult) -> str:
             ),
         )
         return (response.text or "").strip()
-    except Exception as e:
-        return f"（※AI描写生成エラー: {e}）"
+    except Exception:
+        return _build_local_narration(state, result)

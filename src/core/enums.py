@@ -36,3 +36,15 @@ class OutcomeType(StrEnum):
     SUCCESS_WITH_FRICTION = "成功（戦場の摩擦発生・代償あり）"
     STALEMATE = "膠着・押し返し失敗"
     FAILURE_WITH_FRICTION = "失敗（戦場の摩擦発生・痛手）"
+
+class NpcRole(StrEnum):
+    NOBLE_OFFICER = "貴族上官"
+    VETERAN_NCO = "叩き上げ上官"
+    COMRADE = "戦友"
+    ENEMY_COMMANDER = "敵将"
+
+class OrderType(StrEnum):
+    NONE = "通常自由行動"
+    RECKLESS_CHARGE = "無茶な正面突撃命令"
+    SUICIDAL_REARGUARD = "死守・殿軍命令"
+    CREDIT_THEFT_WATCH = "功績監視（横取り警戒）"

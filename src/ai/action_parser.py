@@ -3,7 +3,7 @@ from typing import Literal
 from google.genai import types
 from pydantic import BaseModel, Field
 
-from ai.client import DEFAULT_MODEL, get_gemini_client
+from ai.client import PRIMARY_MODEL, get_gemini_client
 from core.config import RANK_SPECS
 from core.enums import EquipSlot, HealthStatus, StatType
 from core.models import GameState
@@ -58,7 +58,7 @@ def parse_player_action(state: GameState, raw_input: str) -> ParsedAction:
 
     try:
         response = client.models.generate_content(
-            model=DEFAULT_MODEL,
+            model=PRIMARY_MODEL,
             contents=user_prompt,
             config=types.GenerateContentConfig(
                 system_instruction=system_instruction,

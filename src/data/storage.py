@@ -1,11 +1,26 @@
 import json
 from dataclasses import asdict
 from pathlib import Path
-from core.enums import EquipSlot, GamePhase, HealthStatus, StatType
-from core.models import Campaign, Equipment, GameState, Player, SquadMember
+from core.enums import (
+    EquipSlot,
+    GamePhase,
+    HealthStatus,
+    NpcRole,
+    OrderType,
+    StatType,
+)
+from core.factories import create_initial_npcs
+from core.models import (
+    ActiveOrder,
+    Campaign,
+    Equipment,
+    GameState,
+    Npc,
+    Player,
+    SquadMember,
+)
 
-SCHEMA_VERSION = 2
-
+SCHEMA_VERSION = 3
 
 def save_game(state: GameState, filepath: str = "save_data.json") -> None:
     payload = {
@@ -16,7 +31,6 @@ def save_game(state: GameState, filepath: str = "save_data.json") -> None:
         json.dumps(payload, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
-
 
 def load_game(filepath: str = "save_data.json") -> GameState:
     raw = json.loads(Path(filepath).read_text(encoding="utf-8"))
@@ -53,5 +67,35 @@ def load_game(filepath: str = "save_data.json") -> GameState:
         phase=GamePhase(c_raw["phase"]),
     )
 
-    return GameState(player=player, squad=squad, campaign=campaign)
+    if "npcs" in data and data["npcs"]:
+        npcs = [
+            Npc(
+                npc_id=n["npc_id"],
+                name=n["name"],
+                title=n["title"],
+                role=NpcRole(n["role"]),
+                trust=n["trust"],
+                greed=n["greed"],
+                status=HealthStatus(n.get("status", "健康")),
+                note=n.get("note", ""),
+            )
+            for n in data["npcs"]
+        ]
+    else:
+        npcs = create_initial_npcs()
 
+    o_raw = data.get("active_order", {})
+    active_order = ActiveOrder(
+        order_type=OrderType(o_raw.get("order_type", OrderType.NONE.value)),
+        issuer_name=o_raw.get("issuer_name", ""),
+        description=o_raw.get("description", ""),
+        dc_penalty=o_raw.get("dc_penalty", 0),
+    )
+
+    return GameState(
+        player=player,
+        squad=squad,
+        campaign=campaign,
+        npcs=npcs,
+        active_order=active_order,
+    )
