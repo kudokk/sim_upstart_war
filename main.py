@@ -1,9 +1,15 @@
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
+
 import streamlit as st
-from ui.web_ui import (
+from core.enums import GamePhase
+from ui.web_app import (
     init_session,
-    render_sidebar,
     render_battle_view,
     render_intermission_view,
+    render_sidebar,
 )
 
 st.set_page_config(
@@ -19,10 +25,10 @@ def main() -> None:
 
     render_sidebar(state)
 
-    if state.campaign.phase == "completed":
+    if state.campaign.phase == GamePhase.COMPLETED:
         st.balloons()
         st.success(f"👑【全戦役制覇】{state.player.name}は一介の農民兵から成り上がり、歴史にその名を刻んだ！")
-    elif state.campaign.phase == "intermission":
+    elif state.campaign.phase == GamePhase.INTERMISSION:
         render_intermission_view(state)
     else:
         render_battle_view(state)

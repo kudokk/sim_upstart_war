@@ -1,0 +1,28 @@
+[project]
+name = "nariagari-sim"
+version = "0.2.0"
+description = "厳格ルール・成り上がり戦場シミュレーション"
+requires-python = ">=3.11"
+dependencies = [
+    "streamlit>=1.40.0",
+    "google-genai>=1.0.0",
+    "pydantic>=2.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.8.0",
+    "mypy>=1.13.0",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
