@@ -1,0 +1,83 @@
+[data-testid="stMainBlockContainer"] {
+    padding: 3.75rem 1rem;
+}
+
+[data-testid="stMainBlockContainer"] h2 {
+    font-size: 2rem;
+}
+
+[data-testid="stMainBlockContainer"] h3 {
+    font-size: 1.5rem;
+}
+
+[data-testid="stMainBlockContainer"] hr {
+    margin: 1em 0;
+}
+
+/* サイドバー全体の余白圧縮 */
+[data-testid="stSidebar"] .block-container {
+    padding-top: 0.75rem;
+    padding-bottom: 0.75rem;
+}
+
+/* 区切り線の上下マージン縮小 */
+[data-testid="stSidebar"] hr {
+    margin: 0.35rem 0;
+}
+
+/* サイドバー内のテキスト・リストのコンパクト化 */
+[data-testid="stSidebar"] p,
+[data-testid="stSidebar"] li {
+    font-size: 0.82rem;
+    line-height: 1.25;
+    margin-bottom: 0.15rem;
+}
+
+/* 基本ステータス（武功・識字・状態・所持金）の2x2高密度ボックス */
+.status-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 2px 6px;
+    background-color: rgba(128, 132, 149, 0.1);
+    padding: 5px 8px;
+    border-radius: 4px;
+    font-size: 0.8rem;
+    line-height: 1.3;
+    margin-bottom: 4px;
+}
+
+/* 能力値（6項目）の3x2超コンパクトグリッド */
+.stat-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 3px;
+    margin-top: 2px;
+}
+
+.stat-cell {
+    background-color: rgba(128, 132, 149, 0.08);
+    border: 1px solid rgba(128, 132, 149, 0.2);
+    border-radius: 4px;
+    padding: 2px 4px;
+    text-align: center;
+    font-size: 0.76rem;
+    line-height: 1.2;
+}
+
+.stat-cell b {
+    font-size: 0.85rem;
+}
+
+.stat-exp {
+    color: #808495;
+    font-size: 0.68rem;
+}
+
+/* NPCの肩書き・補足説明テキスト */
+.npc-note {
+    color: #808495;
+    font-size: 0.75rem;
+    display: block;
+    margin-left: 0.4rem;
+    line-height: 1.2;
+}

@@ -44,87 +44,86 @@ def _find_campaign_index(campaign_name: str) -> int:
             return idx
     return 0
 
+def _load_css() -> None:
+    css_path = Path(__file__).resolve().parent / "style.css"
+    if css_path.exists():
+        css_text = css_path.read_text(encoding="utf-8")
+        st.html(f"<style>{css_text}</style>")
+
+
 def render_sidebar(state: GameState) -> None:
+    _load_css()
     p = state.player
     rank_info = RANK_SPECS[p.rank]
 
     with st.sidebar:
-        st.title("🛡 兵士台帳・部隊状況")
+        ai_status = "AI有効" if get_gemini_client() is not None else "ローカル"
+        st.markdown(f"**兵士台帳**")
+        st.markdown(f"**{p.name}**（{p.age}歳） / **{rank_info.name}**")
 
-        if get_gemini_client() is not None:
-            st.success("🤖 Gemini AI 査定＆小説描写：有効")
-        else:
-            st.info("⚙ ローカルモード稼働中（GEMINI_API_KEY未設定）")
+        # 基本ステータス（2x2高密度グリッド）
+        st.markdown(
+            f"""
+            <div class="status-grid">
+                <div>武功: <b>{p.merit}pt</b></div>
+                <div>識字: <b>Lv.{p.literacy}</b></div>
+                <div>状態: <b>{p.status.value}</b></div>
+                <div>所持金: <b>銅貨{p.money_copper}枚</b></div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
-        st.markdown(f"### {p.name}（{p.age}歳・元農民）")
-        st.markdown(f"**階級**：{rank_info.name}")
+        st.progress(min(100, p.fatigue) / 100.0, text=f"疲労度 {p.fatigue}/100")
 
-        col1, col2 = st.columns(2)
-        col1.metric("累計武功", f"{p.merit} pt")
-        col2.metric("識字レベル", f"Lv.{p.literacy}")
-
-        col3, col4 = st.columns(2)
-        col3.metric("健康状態", p.status.value)
-        col4.metric("所持金", f"銅貨 {p.money_copper}枚")
-
-        st.write(f"**疲労度**：{p.fatigue} / 100")
-        st.progress(min(100, p.fatigue) / 100.0)
-
-        st.divider()
-        st.subheader("📊 能力値（熟練度）")
-        stat_cols = st.columns(3)
-        for idx, (stat_enum, val) in enumerate(p.stats.items()):
-            exp_val = p.exp.get(stat_enum, 0)
-            stat_cols[idx % 3].metric(stat_enum.value, f"{val}", f"熟練 {exp_val}%")
+        # 能力値6項目（3x2超コンパクトグリッド）
+        stat_cells = "".join(
+            f'<div class="stat-cell">{s.value}<br><b>{val}</b> <span class="stat-exp">({p.exp.get(s, 0)}%)</span></div>'
+            for s, val in p.stats.items()
+        )
+        st.markdown(f'<div class="stat-grid">{stat_cells}</div>', unsafe_allow_html=True)
 
         st.divider()
-        st.subheader("🎭 上官・戦友・敵将（人間関係）")
-        for npc in state.npcs:
-            trust_str = f"{npc.trust:+d}"
-            st.write(f"- **{npc.name}**（{npc.role.value}）｜信頼 `{trust_str}`")
-            st.caption(f"  {npc.title}：{npc.note}")
-
-        st.divider()
-        st.subheader("⚔ 装備・損耗状況")
-        for slot, eq in p.equipment.items():
-            status_tag = "💥破壊" if eq.broken else f"損耗 {eq.wear}%"
-            st.write(f"- **{slot.value}**：{eq.name}（`{status_tag}`）")
-
-        st.divider()
-        st.subheader("🎒 携行品")
-        st.write(" / ".join(f"{k}: **{v}**" for k, v in p.items.items()))
-
-        st.divider()
-        st.subheader(f"👥 直属指揮部隊（上限 {rank_info.squad_max}名）")
-        if not state.squad:
-            st.caption("現在直属の部下はいません（伍長昇進で開放）")
-        else:
-            for m in state.squad:
-                badge = (
-                    "🟢"
-                    if m.status == HealthStatus.HEALTHY
-                    else ("🟡" if m.status == HealthStatus.LIGHT_INJURY else "🔴")
+        with st.expander("上官・戦友・敵将（人間関係）", expanded=True):
+            for npc in state.npcs:
+                st.markdown(
+                    f"- **{npc.name}** [{npc.role.value}] 信頼 `{npc.trust:+d}`"
+                    f"<span class='npc-note'>{npc.title}：{npc.note}</span>",
+                    unsafe_allow_html=True,
                 )
-                st.write(f"{badge} {m.name}｜**{m.status.value}**（練度 {m.skill}）")
+
+        with st.expander("装備・携行品", expanded=False):
+            for slot, eq in p.equipment.items():
+                tag = "[破壊]" if eq.broken else f"損耗{eq.wear}%"
+                st.markdown(f"- **{slot.value}**: {eq.name} `{tag}`")
+            st.markdown("---")
+            st.markdown(" / ".join(f"{k}: **{v}**" for k, v in p.items.items()))
+
+        with st.expander(f"直属指揮部隊（上限 {rank_info.squad_max}名）", expanded=False):
+            if not state.squad:
+                st.caption("直属の部下なし（伍長昇進で開放）")
+            else:
+                for m in state.squad:
+                    st.markdown(f"- {m.name}｜**{m.status.value}**（練度 {m.skill}）")
 
         st.divider()
         c_save, c_load = st.columns(2)
-        if c_save.button("💾 セーブ", use_container_width=True):
+        if c_save.button("セーブ", use_container_width=True):
             save_game(state)
-            st.toast("save_data.json に保存しました！")
-        if c_load.button("📂 ロード", use_container_width=True):
+            st.toast("save_data.json に保存しました")
+        if c_load.button("ロード", use_container_width=True):
             if Path("save_data.json").exists():
                 st.session_state.state = load_game()
-                st.session_state.logs.append("📂 セーブデータを読み込みました。")
+                st.session_state.logs.append("[システム] セーブデータを読み込みました。")
                 st.rerun()
             else:
-                st.warning("セーブデータが見つかりません。")
+                st.warning("セーブデータがありません。")
 
-        with st.expander("🔄 新規ゲームからやり直す"):
+        with st.expander("新規ゲームからやり直す", expanded=False):
             new_name = st.text_input("主人公名", value="カイン")
             if st.button("新規開始（二等槍兵・武功0）", type="secondary", use_container_width=True):
                 st.session_state.state = create_new_game(new_name.strip() or "カイン")
-                st.session_state.logs = [f"⚔ 徴募兵『{new_name}』の新たな戦場生活が始まった。"]
+                st.session_state.logs = [f"[開始] 徴募兵『{new_name}』の新たな戦場生活が始まった。"]
                 st.session_state.last_narration = ""
                 st.session_state.last_result = None
                 st.rerun()
@@ -158,11 +157,11 @@ def render_battle_view(state: GameState) -> None:
     g_col1, g_col2 = st.columns([3, 1])
     with g_col1:
         st.write(
-            f"**戦場全体優勢ゲージ**：🟦 ヴァルハリア王国軍 **{c.ally_gauge}%** vs 🟥 ガレリア帝国軍 **{enemy_gauge}%**"
+            f"**優勢ゲージ**：🟦 ヴァルハリア王国軍 **{c.ally_gauge}%** vs 🟥 ガレリア帝国軍 **{enemy_gauge}%**"
         )
         st.progress(c.ally_gauge / 100.0)
     with g_col2:
-        st.metric("階級戦況寄与上限", f"最大 +{RANK_SPECS[state.player.rank].war_cap}%")
+        st.write(f"(戦況寄与上限 +{RANK_SPECS[state.player.rank].war_cap}%)")
 
     if st.session_state.last_narration:
         st.subheader("📖 戦場描写")
@@ -183,11 +182,10 @@ def render_battle_view(state: GameState) -> None:
                 st.write(f"- {format_event(ev)}")
 
     st.divider()
-    st.subheader("📣 行動・号令の宣言")
-    with st.form("battle_action_form", clear_on_submit=True):
-        action_text = st.text_input(
+    st.subheader("行動・号令の宣言")
+    with st.form("battle_action_form", clear_on_submit=True, border=False):
+        action_text = st.text_area(
             "戦場での具体的な行動や、直属分隊（現在の指揮範囲内）への号令を入力してください",
-            placeholder="例：燃える戦車の残骸を盾にして3列密集で矢を防ぎ、隙を見て槍衾で押し出す！",
         )
         col_btn1, col_btn2 = st.columns([3, 1])
         submitted = col_btn1.form_submit_button("⚔ 行動を実行してターン進行", type="primary", use_container_width=True)
@@ -217,52 +215,6 @@ def render_battle_view(state: GameState) -> None:
                     f"[第{result.turn_number}T] {result.outcome.value}（武功+{result.merit_gained}pt / 自軍{result.new_ally_gauge}%）"
                 )
             st.rerun()
-
-def render_sidebar(state: GameState) -> None:
-    p = state.player
-    rank_info = RANK_SPECS[p.rank]
-
-    with st.sidebar:
-        st.title("🛡 兵士台帳・部隊状況")
-
-        if get_gemini_client() is not None:
-            st.success("🤖 Gemini AI 査定＆小説描写：有効")
-        else:
-            st.info("⚙ ローカルモード稼働中（GEMINI_API_KEY未設定）")
-
-        st.markdown(f"### {p.name}（{p.age}歳・元農民）")
-        st.markdown(f"**階級**：{rank_info.name}")
-
-        col1, col2 = st.columns(2)
-        col1.metric("累計武功", f"{p.merit} pt")
-        col2.metric("識字レベル", f"Lv.{p.literacy}")
-
-        col3, col4 = st.columns(2)
-        col3.metric("健康状態", p.status.value)
-        col4.metric("所持金", f"銅貨 {p.money_copper}枚")
-
-        st.write(f"**疲労度**：{p.fatigue} / 100")
-        st.progress(min(100, p.fatigue) / 100.0)
-
-        st.divider()
-        st.subheader("📊 能力値（熟練度）")
-        stat_cols = st.columns(3)
-        for idx, (stat_enum, val) in enumerate(p.stats.items()):
-            exp_val = p.exp.get(stat_enum, 0)
-            stat_cols[idx % 3].metric(stat_enum.value, f"{val}", f"熟練 {exp_val}%")
-
-        st.divider()
-        st.subheader("🎭 上官・戦友・敵将（人間関係）")
-        for npc in state.npcs:
-            trust_str = f"{npc.trust:+d}"
-            st.write(f"- **{npc.name}**（{npc.role.value}）｜信頼 `{trust_str}`")
-            st.caption(f"  {npc.title}：{npc.note}")
-
-        st.divider()
-        st.subheader("⚔ 装備・損耗状況")
-        for slot, eq in p.equipment.items():
-            status_tag = "💥破壊" if eq.broken else f"損耗 {eq.wear}%"
-            st.write(f"- **{slot.value}**：{eq.name}（`{status_tag}`）")
 
 
 def render_intermission_view(state: GameState) -> None:
