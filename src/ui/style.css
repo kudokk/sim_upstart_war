@@ -1,49 +1,89 @@
+/* メインコンテナの余白圧縮 */
 [data-testid="stMainBlockContainer"] {
-    padding: 3.75rem 1rem;
+    padding: 3rem 1.2rem 1.5rem;
 }
 
 [data-testid="stMainBlockContainer"] h2 {
-    font-size: 2rem;
+    font-size: 1.6rem;
+    margin-bottom: 0.25rem;
 }
 
 [data-testid="stMainBlockContainer"] h3 {
-    font-size: 1.5rem;
+    font-size: 1.25rem;
+    margin-top: 0;
+    margin-bottom: 0.25rem;
 }
 
 [data-testid="stMainBlockContainer"] hr {
-    margin: 1em 0;
+    margin: 0.5rem 0;
+}
+
+/* メイン領域内の要素間ギャップを圧縮 */
+[data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"] {
+    gap: 0.5rem;
+}
+
+/* メイン領域の本文・リスト・戦場描写の行間圧縮 */
+[data-testid="stMainBlockContainer"] p,
+[data-testid="stMainBlockContainer"] li {
+    font-size: 0.88rem;
+    line-height: 1.38;
+    margin-bottom: 0.15rem;
+}
+
+[data-testid="stElementContainer"] {
+    margin-bottom: .5rem;
+}
+[data-testid="stElementContainer"] + [data-testid="stLayoutWrapper"] {
+    margin-top: .5rem;
+}
+
+/* Expander（判定ログなど）のヘッダー・内側余白縮小 */
+[data-testid="stExpander"] summary {
+    padding-top: 0.35rem;
+    padding-bottom: 0.35rem;
+    font-size: 0.86rem;
+}
+
+[data-testid="stExpanderDetails"] {
+    padding-top: 0.35rem;
+    padding-bottom: 0.45rem;
 }
 
 /* サイドバー全体の余白圧縮 */
 [data-testid="stSidebar"] .block-container {
-    padding-top: 0.75rem;
-    padding-bottom: 0.75rem;
+    padding-top: 0.6rem;
+    padding-bottom: 0.6rem;
+}
+
+[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
+    gap: 0.4rem;
 }
 
 /* 区切り線の上下マージン縮小 */
 [data-testid="stSidebar"] hr {
-    margin: 0.35rem 0;
+    margin: 0.3rem 0;
 }
 
 /* サイドバー内のテキスト・リストのコンパクト化 */
 [data-testid="stSidebar"] p,
 [data-testid="stSidebar"] li {
-    font-size: 0.82rem;
-    line-height: 1.25;
-    margin-bottom: 0.15rem;
+    font-size: 0.8rem;
+    line-height: 1.22;
+    margin-bottom: 0.12rem;
 }
 
 /* 基本ステータス（武功・識字・状態・所持金）の2x2高密度ボックス */
 .status-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 2px 6px;
+    gap: 2px 8px;
     background-color: rgba(128, 132, 149, 0.1);
     padding: 5px 8px;
     border-radius: 4px;
     font-size: 0.8rem;
-    line-height: 1.3;
-    margin-bottom: 4px;
+    line-height: 1.28;
+    margin-bottom: 2px;
 }
 
 /* 能力値（6項目）の3x2超コンパクトグリッド */
@@ -60,12 +100,12 @@
     border-radius: 4px;
     padding: 2px 4px;
     text-align: center;
-    font-size: 0.76rem;
-    line-height: 1.2;
+    font-size: 0.75rem;
+    line-height: 1.18;
 }
 
 .stat-cell b {
-    font-size: 0.85rem;
+    font-size: 0.84rem;
 }
 
 .stat-exp {
@@ -76,8 +116,8 @@
 /* NPCの肩書き・補足説明テキスト */
 .npc-note {
     color: #808495;
-    font-size: 0.75rem;
+    font-size: 0.74rem;
     display: block;
     margin-left: 0.4rem;
-    line-height: 1.2;
+    line-height: 1.18;
 }

@@ -1,106 +1,255 @@
-from core.config import BATTLE_CFG, RANK_SPECS
-from core.dice import DiceRoller, evaluate_action
-from core.enums import EquipSlot, HealthStatus, OrderType, OutcomeType, StatType
-from core.generator import update_battlefield_sector
-from core.models import DomainEvent, GameState, Player, SquadMember, TurnResult
-from core.npc import (
-    apply_merit_theft_if_any,
-    get_comrade_assist_bonus,
-    roll_next_turn_order,
-)
-from core.progression import check_and_apply_promotion, grant_exp
+from core.config import BATTLE_CFG, RANK_SPECS, get_next_rank_requirement
+from core.dice import DiceRoller, evaluate_sub_action, split_and_assess_actions
+from core.enums import EquipSlot, GamePhase, HealthStatus, NpcRole, OrderType, OutcomeType, StatType
+from core.generator import update_battlefield_sector, update_squad_quotes_and_wear
+from core.models import DomainEvent, EnemySoldier, GameState, Player, RollBreakdown, SquadMember, TurnResult
+
+INJURY_PARTS = ["左肩", "右前腕", "太腿", "脇腹", "額", "左膝"]
+
+def grant_exp(player: Player, stat: StatType, amount: int, events: list[DomainEvent]) -> None:
+    if amount <= 0:
+        return
+    cur = player.exp.get(stat, 0) + amount
+    while cur >= 100:
+        cur -= 100
+        player.stats[stat] = player.stats.get(stat, 0) + 1
+        events.append(DomainEvent("STAT_LEVEL_UP", {"stat": stat.value, "value": player.stats[stat]}))
+    player.exp[stat] = cur
 
 def apply_equipment_wear(
-    player: Player, slot: EquipSlot, amount: int, events: list[DomainEvent]
+    player: Player,
+    slot: EquipSlot,
+    wear_delta: int,
+    events: list[DomainEvent],
 ) -> None:
-    eq = player.equipment[slot]
-    if eq.broken:
+    eq = player.equipment.get(slot)
+    if eq is None or eq.broken:
         return
-    eq.wear += amount
+    eq.wear = min(100, eq.wear + wear_delta)
     if eq.wear >= 100:
-        eq.wear = 100
         eq.broken = True
-        events.append(DomainEvent("EQUIP_BROKEN", {"slot": slot.value, "name": eq.name}))
+        events.append(DomainEvent("EQUIPMENT_BROKEN", {"slot": slot.value, "name": eq.name}))
 
 def apply_squad_casualties(
-    roller: DiceRoller, squad: list[SquadMember], count: int, events: list[DomainEvent]
+    roller: DiceRoller,
+    squad: list[SquadMember],
+    hits: int,
+    events: list[DomainEvent],
 ) -> None:
-    candidates = [m for m in squad if m.status in (HealthStatus.HEALTHY, HealthStatus.LIGHT_INJURY)]
-    if not candidates:
+    alive = [m for m in squad if m.status != HealthStatus.DEAD]
+    if not alive or hits <= 0:
         return
-    for _ in range(min(count, len(candidates))):
-        victim = roller.choice(candidates)
-        candidates.remove(victim)
-        r = roller.randint(1, 10)
-        if r <= 6:
-            victim.status = HealthStatus.LIGHT_INJURY
-        elif r <= 9:
-            victim.status = HealthStatus.HEAVY_INJURY
+    targets = roller._rng.sample(alive, k=min(hits, len(alive)))
+    for m in targets:
+        part = roller._rng.choice(INJURY_PARTS)
+        if m.status == HealthStatus.HEAVY_INJURY or roller.randint(1, 10) <= 3:
+            m.status = HealthStatus.DEAD
+            m.injury_detail = f"致命傷（{part}）"
+            events.append(DomainEvent("SQUAD_MEMBER_KILLED", {"name": m.name, "part": part}))
+        elif m.status == HealthStatus.LIGHT_INJURY:
+            m.status = HealthStatus.HEAVY_INJURY
+            m.injury_detail = f"重傷・{part}"
+            events.append(DomainEvent("SQUAD_MEMBER_INJURED", {"name": m.name, "status": m.status.value, "part": part}))
         else:
-            victim.status = HealthStatus.DEAD
-        events.append(
-            DomainEvent(
-                "SQUAD_CASUALTY",
-                {"name": f"{victim.name}({victim.rank_title})", "status": victim.status.value},
+            m.status = HealthStatus.LIGHT_INJURY
+            m.injury_detail = f"軽傷・{part}"
+            events.append(DomainEvent("SQUAD_MEMBER_INJURED", {"name": m.name, "status": m.status.value, "part": part}))
+
+def apply_enemy_casualties(
+    roller: DiceRoller,
+    enemy_squad: list[EnemySoldier],
+    hits: int,
+    events: list[DomainEvent],
+) -> None:
+    alive = [e for e in enemy_squad if e.status != HealthStatus.DEAD]
+    if not alive or hits <= 0:
+        return
+
+    for _ in range(min(hits, len(alive))):
+        front = [e for e in alive if "前列" in e.position]
+        target = front[0] if front else alive[0]
+        part = roller._rng.choice(INJURY_PARTS)
+
+        if target.status == HealthStatus.HEAVY_INJURY or roller.randint(1, 10) <= 5:
+            target.status = HealthStatus.DEAD
+            target.injury_detail = f"致命傷（{part}貫通）"
+            alive.remove(target)
+            events.append(
+                DomainEvent(
+                    "ENEMY_KILLED",
+                    {"name": target.label, "weapon": target.weapon, "part": part},
+                )
             )
-        )
+        elif target.status == HealthStatus.LIGHT_INJURY:
+            target.status = HealthStatus.HEAVY_INJURY
+            target.injury_detail = f"重傷・{part}"
+            events.append(
+                DomainEvent(
+                    "ENEMY_INJURED",
+                    {"name": target.label, "status": target.status.value, "part": part},
+                )
+            )
+        else:
+            target.status = HealthStatus.LIGHT_INJURY
+            target.injury_detail = f"軽傷・{part}"
+            events.append(
+                DomainEvent(
+                    "ENEMY_INJURED",
+                    {"name": target.label, "status": target.status.value, "part": part},
+                )
+            )
+
+def _inflict_direct_player_wound(
+    roller: DiceRoller,
+    player: Player,
+    events: list[DomainEvent],
+    reason: str = "",
+) -> None:
+    part = roller._rng.choice(INJURY_PARTS)
+    if player.status == HealthStatus.HEALTHY:
+        player.status = HealthStatus.LIGHT_INJURY
+        events.append(DomainEvent("PLAYER_INJURED", {"status": player.status.value, "part": part, "reason": reason}))
+    elif player.status == HealthStatus.LIGHT_INJURY:
+        player.status = HealthStatus.HEAVY_INJURY
+        events.append(DomainEvent("PLAYER_INJURED", {"status": player.status.value, "part": part, "reason": reason}))
+    else:
+        player.status = HealthStatus.DEAD
+        events.append(DomainEvent("PLAYER_KILLED", {"part": part}))
 
 def resolve_player_hit_check(
-    roller: DiceRoller, player: Player, events: list[DomainEvent]
+    roller: DiceRoller,
+    player: Player,
+    outcome: OutcomeType,
+    events: list[DomainEvent],
 ) -> None:
-    hit_roll = roller.d50()
-    danger_limit = BATTLE_CFG.base_danger_limit
-    if player.equipment[EquipSlot.SHIELD].broken:
-        danger_limit += BATTLE_CFG.broken_shield_danger_add
-    if player.fatigue >= BATTLE_CFG.high_fatigue_threshold:
-        danger_limit += BATTLE_CFG.high_fatigue_danger_add
+    if outcome == OutcomeType.CRITICAL_SUCCESS:
+        if player.off_balance:
+            player.off_balance = False
+            events.append(DomainEvent("STANCE_RECOVERED", {}))
+        if roller.d100() <= 4:
+            _inflict_direct_player_wound(roller, player, events, reason="不意の流れ矢")
+        return
 
-    if hit_roll == BATTLE_CFG.critical_death_roll:
-        player.status = HealthStatus.DEAD
-        events.append(DomainEvent("PLAYER_DEAD", {"roll": hit_roll}))
-    elif hit_roll <= danger_limit:
-        if player.status == HealthStatus.HEALTHY:
-            player.status = HealthStatus.LIGHT_INJURY
-            events.append(
-                DomainEvent("PLAYER_HIT", {"roll": hit_roll, "status": player.status.value})
-            )
-        elif player.status == HealthStatus.LIGHT_INJURY:
-            player.status = HealthStatus.HEAVY_INJURY
-            events.append(
-                DomainEvent("PLAYER_HIT", {"roll": hit_roll, "status": player.status.value})
-            )
+    if outcome == OutcomeType.SUCCESS_WITH_FRICTION:
+        if player.off_balance:
+            player.off_balance = False
+            events.append(DomainEvent("STANCE_RECOVERED", {}))
+        roll = roller.d100()
+        if roll <= 10:
+            _inflict_direct_player_wound(roller, player, events, reason="相打ちの死角攻撃")
+        elif roll <= 28:
+            player.off_balance = True
+            events.append(DomainEvent("STANCE_BROKEN", {}))
+        return
+
+    if outcome == OutcomeType.STALEMATE:
+        roll = roller.d100()
+        if roll <= 8:
+            _inflict_direct_player_wound(roller, player, events, reason="膠着中の不意の突き")
+        elif roll <= 33 and not player.off_balance:
+            player.off_balance = True
+            events.append(DomainEvent("STANCE_BROKEN", {}))
+        return
+
+    if player.off_balance:
+        if roller.d100() <= 60:
+            player.off_balance = False
+            _inflict_direct_player_wound(roller, player, events, reason="体勢崩れへの追撃")
         else:
-            player.status = HealthStatus.DEAD
-            events.append(DomainEvent("PLAYER_DEAD", {"roll": hit_roll}))
+            events.append(DomainEvent("NARROW_ESCAPE", {}))
     else:
-        events.append(DomainEvent("PLAYER_EVADED", {"roll": hit_roll}))
+        roll = roller.d100()
+        if roll <= 18:
+            _inflict_direct_player_wound(roller, player, events, reason="防御をすり抜けた不意の一撃")
+        elif roll <= 83:
+            player.off_balance = True
+            events.append(DomainEvent("STANCE_BROKEN", {}))
+        else:
+            events.append(DomainEvent("NARROW_ESCAPE", {}))
 
-def use_field_first_aid(state: GameState) -> list[DomainEvent]:
+def get_comrade_assist_bonus(state: GameState) -> int:
+    comrade = next((n for n in state.npcs if n.role == NpcRole.COMRADE and n.status != HealthStatus.DEAD), None)
+    if comrade and comrade.trust >= 25:
+        return 1
+    return 0
+
+def apply_merit_theft_if_any(
+    roller: DiceRoller,
+    state: GameState,
+    raw_merit: int,
+    events: list[DomainEvent],
+) -> int:
+    if raw_merit <= 0 or state.player.rank >= 4:
+        return raw_merit
+    noble = next(
+        (n for n in state.npcs if n.role == NpcRole.NOBLE_OFFICER and n.status != HealthStatus.DEAD),
+        None,
+    )
+    if noble is None:
+        return raw_merit
+
+    theft_chance = max(5, noble.greed - max(0, noble.trust))
+    if roller.d100() <= theft_chance:
+        stolen = max(1, raw_merit // 2)
+        events.append(
+            DomainEvent(
+                "MERIT_STOLEN",
+                {"officer": noble.name, "stolen": stolen, "kept": raw_merit - stolen},
+            )
+        )
+        return raw_merit - stolen
+    return raw_merit
+
+def roll_next_turn_order(roller: DiceRoller, state: GameState, events: list[DomainEvent]) -> None:
     p = state.player
-    events: list[DomainEvent] = []
-    if p.items.get("水筒(%)", 0) >= 25:
-        p.items["水筒(%)"] -= 25
-        p.fatigue = max(0, p.fatigue - 15)
-        events.append(DomainEvent("DRANK_WATER", {"fatigue": p.fatigue}))
-    if (
-        p.status == HealthStatus.LIGHT_INJURY
-        and p.items.get("包帯(回)", 0) > 0
-        and p.items.get("軟膏(個)", 0) > 0
-    ):
-        p.items["包帯(回)"] -= 1
-        p.items["軟膏(個)"] -= 1
-        p.status = HealthStatus.HEALTHY
-        events.append(DomainEvent("TREATED_LIGHT_INJURY", {}))
-    if not events:
-        events.append(DomainEvent("NO_AID_AVAILABLE", {}))
-    return events
+    noble = next((n for n in state.npcs if n.role == NpcRole.NOBLE_OFFICER), None)
+    sergeant = next((n for n in state.npcs if n.role == NpcRole.SERGEANT), None)
+
+    state.active_order.order_type = OrderType.NONE
+    state.active_order.issuer_name = ""
+    state.active_order.description = ""
+    state.active_order.dc_penalty = 0
+
+    roll = roller.d100()
+    if p.rank <= 2 and roll <= 22 and noble:
+        state.active_order.order_type = OrderType.RECKLESS_CHARGE
+        state.active_order.issuer_name = noble.name
+        state.active_order.description = "「平民兵ども、足を止めるな！盾を捨ててでも前の敵列へ突っ込め！」（攻撃・突破の目標DC+2）"
+        state.active_order.dc_penalty = 2
+        events.append(DomainEvent("ORDER_ISSUED", {"officer": noble.name, "order": state.active_order.order_type.value}))
+    elif roll <= 38 and sergeant:
+        state.active_order.order_type = OrderType.HOLD_THE_LINE
+        state.active_order.issuer_name = sergeant.name
+        state.active_order.description = "「隊列を乱すな！次のターンは一歩も引かず盾壁を固めろ！」（目標DC+1）"
+        state.active_order.dc_penalty = 1
+        events.append(DomainEvent("ORDER_ISSUED", {"officer": sergeant.name, "order": state.active_order.order_type.value}))
+
+def check_and_apply_promotion(state: GameState, events: list[DomainEvent]) -> None:
+    p = state.player
+    while True:
+        req = get_next_rank_requirement(p.rank)
+        if req is None:
+            break
+        if p.merit < req.min_merit:
+            break
+        if p.literacy < req.min_literacy:
+            events.append(
+                DomainEvent(
+                    "PROMOTION_BLOCKED_LITERACY",
+                    {"next_rank": req.name, "req_lit": req.min_literacy, "cur_lit": p.literacy},
+                )
+            )
+            break
+        stat_ok = all(p.stats.get(st, 0) >= val for st, val in req.min_stats.items())
+        if not stat_ok:
+            events.append(DomainEvent("PROMOTION_BLOCKED_STATS", {"next_rank": req.name}))
+            break
+        p.rank = req.rank
+        events.append(DomainEvent("PROMOTED", {"rank_name": req.name}))
 
 def step_battle_turn(
     state: GameState,
     action_text: str,
-    stat_key: StatType,
-    target_dc: int,
-    tactic_bonus: int = 0,
     roller: DiceRoller | None = None,
 ) -> TurnResult:
     rng = roller or DiceRoller()
@@ -109,89 +258,136 @@ def step_battle_turn(
     events: list[DomainEvent] = []
 
     active_order = state.active_order
-    effective_dc = target_dc + active_order.dc_penalty
     comrade_bonus = get_comrade_assist_bonus(state)
     if comrade_bonus > 0:
         events.append(DomainEvent("COMRADE_ASSIST", {"bonus": comrade_bonus}))
 
-    roll = evaluate_action(
-        rng, p, state.squad, stat_key, effective_dc, tactic_bonus + comrade_bonus
-    )
-    war_cap = RANK_SPECS[p.rank].war_cap
+    plans = split_and_assess_actions(state, action_text)
+    sub_rolls: list[RollBreakdown] = []
 
+    for idx, plan in enumerate(plans):
+        order_pen = active_order.dc_penalty if idx == 0 else 0
+        rb = evaluate_sub_action(rng, state, plan, order_pen)
+        sub_rolls.append(rb)
+
+        if rb.anti_tactic_pen > 0:
+            events.append(
+                DomainEvent(
+                    "ANTI_TACTIC_TRIGGERED",
+                    {"tag": rb.tactic_tag, "pen": rb.anti_tactic_pen},
+                )
+            )
+        if plan.tactic_tag != "通常戦列維持":
+            c.used_tactics.append(plan.tactic_tag)
+            if len(c.used_tactics) > 6:
+                c.used_tactics.pop(0)
+
+    success_count = sum(1 for r in sub_rolls if r.success)
+    friction_count = sum(1 for r in sub_rolls if r.friction)
+    total_subs = len(sub_rolls)
+
+    war_cap = RANK_SPECS[p.rank].war_cap
     raw_merit = 0
     local_impact = 0.0
 
-    if roll.success and not roll.friction:
+    for rb in sub_rolls:
+        grant_exp(p, rb.stat_used, 5 if rb.success else 2, events)
+
+    if success_count == total_subs and friction_count == 0:
         outcome = OutcomeType.CRITICAL_SUCCESS
-        raw_merit = rng.randint(4, 6)
-        grant_exp(p, stat_key, 15, events)
-        local_impact = min(war_cap, round(rng.uniform(2.0, 3.5), 1))
-        p.fatigue = min(100, p.fatigue + rng.randint(12, 18))
-        apply_equipment_wear(p, EquipSlot.MAIN_WEAPON, rng.randint(5, 12), events)
-        apply_equipment_wear(p, EquipSlot.SHIELD, rng.randint(8, 15), events)
+        raw_merit = rng.randint(3, 5)
+        local_impact = min(war_cap, round(rng.uniform(0.6, max(0.8, war_cap)), 1))
+        c.morale = min(100, c.morale + 3)
+        p.fatigue = min(100, p.fatigue + rng.randint(5, 8))
+        apply_equipment_wear(p, EquipSlot.MAIN_WEAPON, rng.randint(4, 8), events)
+        apply_equipment_wear(p, EquipSlot.SHIELD, rng.randint(5, 10), events)
+        apply_enemy_casualties(rng, c.sector.enemy_squad, 2, events)
 
-    elif roll.success and roll.friction:
+    elif success_count > 0:
         outcome = OutcomeType.SUCCESS_WITH_FRICTION
-        raw_merit = rng.randint(3, 4)
-        grant_exp(p, stat_key, 10, events)
-        local_impact = min(war_cap, round(rng.uniform(1.0, 2.5), 1))
-        p.fatigue = min(100, p.fatigue + rng.randint(18, 25))
-        apply_equipment_wear(p, EquipSlot.MAIN_WEAPON, rng.randint(15, 25), events)
-        apply_equipment_wear(p, EquipSlot.SHIELD, rng.randint(20, 35), events)
-        apply_squad_casualties(rng, state.squad, 1, events)
+        raw_merit = rng.randint(2, 3)
+        local_impact = min(war_cap, round(rng.uniform(0.3, max(0.5, war_cap * 0.7)), 1))
+        c.morale = max(0, min(100, c.morale + (1 if success_count == total_subs else -1)))
+        p.fatigue = min(100, p.fatigue + rng.randint(7, 11))
+        apply_equipment_wear(p, EquipSlot.MAIN_WEAPON, rng.randint(8, 14), events)
+        apply_equipment_wear(p, EquipSlot.SHIELD, rng.randint(10, 18), events)
+        apply_enemy_casualties(rng, c.sector.enemy_squad, 1, events)
+        if rng.d100() <= 45:
+            apply_squad_casualties(rng, state.squad, 1, events)
 
-    elif not roll.success and not roll.friction:
+    elif friction_count == 0:
         outcome = OutcomeType.STALEMATE
-        grant_exp(p, stat_key, 5, events)
-        p.fatigue = min(100, p.fatigue + rng.randint(15, 22))
-        apply_equipment_wear(p, EquipSlot.SHIELD, rng.randint(10, 20), events)
+        c.morale = max(0, c.morale - 2)
+        p.fatigue = min(100, p.fatigue + rng.randint(6, 10))
+        apply_equipment_wear(p, EquipSlot.SHIELD, rng.randint(6, 12), events)
 
     else:
         outcome = OutcomeType.FAILURE_WITH_FRICTION
-        grant_exp(p, StatType.ENDURANCE, 8, events)
-        local_impact = -0.5
-        p.fatigue = min(100, p.fatigue + rng.randint(20, 28))
-        apply_equipment_wear(p, EquipSlot.MAIN_WEAPON, rng.randint(15, 30), events)
-        apply_equipment_wear(p, EquipSlot.SHIELD, rng.randint(25, 45), events)
-        apply_squad_casualties(rng, state.squad, rng.randint(1, 2), events)
+        grant_exp(p, StatType.ENDURANCE, 4, events)
+        local_impact = -0.4
+        c.morale = max(0, c.morale - 4)
+        p.fatigue = min(100, p.fatigue + rng.randint(9, 14))
+        apply_equipment_wear(p, EquipSlot.MAIN_WEAPON, rng.randint(10, 16), events)
+        apply_equipment_wear(p, EquipSlot.SHIELD, rng.randint(14, 24), events)
+        if rng.d100() <= 65:
+            apply_squad_casualties(rng, state.squad, 1, events)
 
     if active_order.order_type != OrderType.NONE:
-        if roll.success:
+        if success_count > 0:
             raw_merit += 2
-            events.append(
-                DomainEvent("ORDER_FULFILLED", {"officer": active_order.issuer_name})
-            )
+            events.append(DomainEvent("ORDER_FULFILLED", {"officer": active_order.issuer_name}))
         else:
-            events.append(
-                DomainEvent("ORDER_FAILED", {"officer": active_order.issuer_name})
-            )
+            c.morale = max(0, c.morale - 3)
+            events.append(DomainEvent("ORDER_FAILED", {"officer": active_order.issuer_name}))
 
     merit_gain = apply_merit_theft_if_any(rng, state, raw_merit, events)
     p.merit += merit_gain
 
-    resolve_player_hit_check(rng, p, events)
+    resolve_player_hit_check(rng, p, outcome, events)
 
     macro_raw = rng.d50()
-    macro_total = macro_raw + c.enemy_defense_mod
-    if macro_total >= 36:
-        macro_delta = round(rng.uniform(4.0, 8.0), 1)
+    macro_pen = c.sector.defense_penalty + c.enemy_defense_mod
+    macro_total = macro_raw + macro_pen
+
+    if macro_total >= 39:
+        macro_delta = round(rng.uniform(3.2, 4.2), 1)
         macro_code = "MACRO_BREAKTHROUGH"
     elif macro_total >= 26:
-        macro_delta = round(rng.uniform(1.0, 3.0), 1)
+        macro_delta = round(rng.uniform(1.2, 2.6), 1)
         macro_code = "MACRO_ADVANCE"
-    elif macro_total >= 16:
-        macro_delta = round(rng.uniform(-2.5, -0.5), 1)
+    elif macro_total >= 14:
+        macro_delta = round(rng.uniform(-2.4, -1.0), 1)
         macro_code = "MACRO_PUSHED_BACK"
     else:
-        macro_delta = round(rng.uniform(-6.0, -3.0), 1)
+        macro_delta = round(rng.uniform(-3.8, -2.8), 1)
         macro_code = "MACRO_COLLAPSE"
+        c.morale = max(0, c.morale - 4)
 
     total_delta = round(local_impact + macro_delta, 1)
     c.ally_gauge = max(0.0, min(100.0, round(c.ally_gauge + total_delta, 1)))
 
-    # 周辺戦況（左右翼・戦線の様子）を動的に更新
-    update_battlefield_sector(c.sector, c.ally_gauge, macro_code)
+    wave_notes = update_battlefield_sector(c.sector, c.ally_gauge, macro_code, c.campaign_index)
+    for note in wave_notes:
+        events.append(DomainEvent("ENEMY_WAVE_SHIFT", {"note": note}))
+    update_squad_quotes_and_wear(state.squad, c.ally_gauge, c.morale)
+
+    is_nightfall = (
+        c.turn % BATTLE_CFG.turns_per_day == 0
+        and c.ally_gauge > 0.0
+        and p.status != HealthStatus.DEAD
+    )
+    if is_nightfall:
+        c.day += 1
+        c.sector.engagement_range = "夜営対峙（約80m・篝火を挟んだ監視距離）"
+        c.sector.frontline_note = "日没の角笛とともに両軍は一時戦線を下げ、篝火を焚いて警戒態勢のまま夜を明かす。"
+        c.sector.enemy_immediate_move = "敵前衛も盾を並べて夜営に入り、時折牽制の矢と斥候の気配だけが闇に漂っている。"
+        if p.items.get("食糧(日分)", 0) >= 1.0:
+            p.items["食糧(日分)"] = round(p.items["食糧(日分)"] - 1.0, 1)
+            events.append(DomainEvent("DAY_PASSED_FED", {"day": c.day, "food": p.items["食糧(日分)"]}))
+        else:
+            c.morale = max(0, c.morale - 10)
+            p.fatigue = min(100, p.fatigue + 10)
+            events.append(DomainEvent("DAY_PASSED_STARVING", {"day": c.day, "morale": c.morale}))
 
     check_and_apply_promotion(state, events)
 
@@ -200,17 +396,42 @@ def step_battle_turn(
 
     result = TurnResult(
         turn_number=c.turn,
+        day_number=c.day,
         action_text=action_text,
-        stat_used=stat_key,
-        roll=roll,
+        sub_rolls=sub_rolls,
         outcome=outcome,
         merit_gained=merit_gain,
         local_war_impact=local_impact,
         macro_roll=macro_raw,
+        macro_penalty=macro_pen,
         macro_delta=macro_delta,
         macro_code=macro_code,
         new_ally_gauge=c.ally_gauge,
+        new_morale=c.morale,
         events=events,
     )
     c.turn += 1
     return result
+
+def use_field_first_aid(state: GameState) -> list[DomainEvent]:
+    p = state.player
+    events: list[DomainEvent] = []
+
+    if p.items.get("包帯", 0) <= 0:
+        events.append(DomainEvent("FIRST_AID_NO_ITEM", {}))
+        return events
+    if p.status == HealthStatus.HEALTHY and not p.off_balance:
+        events.append(DomainEvent("FIRST_AID_NOT_NEEDED", {}))
+        return events
+    
+    p.items["包帯"] -= 1
+    p.off_balance = False
+
+    if p.status == HealthStatus.HEAVY_INJURY:
+        p.status = HealthStatus.LIGHT_INJURY
+    elif p.status == HealthStatus.LIGHT_INJURY:
+        p.status = HealthStatus.HEALTHY
+
+    p.fatigue = min(100, p.fatigue + 4)
+    events.append(DomainEvent("FIRST_AID_USED", {"status": p.status.value, "left": p.items["包帯"]}))
+    return events

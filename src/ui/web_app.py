@@ -1,328 +1,375 @@
 from pathlib import Path
+import sys
+
+SRC_DIR = Path(__file__).resolve().parents[1]
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
 import streamlit as st
-
-from ai.action_parser import parse_player_action
-from ai.client import get_gemini_client
-from ai.narrator import generate_battle_narration
+from ai.narrator import generate_initial_scene, generate_turn_narrative
 from core.combat import step_battle_turn, use_field_first_aid
-from core.config import CAMPAIGNS, RANK_SPECS, SHOP_ITEMS
-from core.enums import HealthStatus, OrderType
-from core.factories import create_new_game
+from core.config import BATTLE_CFG, INITIAL_CAMPAIGN, INITIAL_PLAYER, RANK_SPECS, SHOP_ITEMS, get_next_rank_requirement
+from core.enums import EquipSlot, GamePhase, HealthStatus, NpcRole, OrderType, StatType
+from core.generator import generate_battlefield, generate_squad
 from core.intermission import (
-    action_rest_and_heal,
-    action_study_literacy_and_tactics,
-    action_train_combat_and_command,
-    advance_to_next_campaign,
     buy_shop_item,
-    enter_intermission,
-    repair_all_equipment,
+    deploy_next_campaign,
+    perform_camp_activity,
+    recruit_squad_replacements,
+    repair_equipment,
+    treat_injury_in_camp,
 )
-from core.models import DomainEvent, GameState, TurnResult
-from core.npc import interact_with_comrade, lobby_noble_officer
-from data.storage import load_game, save_game
-from ui.formatter import format_event, format_macro_message
+from core.models import ActiveOrder, BattlefieldSector, Campaign, Equipment, GameState, Npc, Player
+from data.storage import DEFAULT_SAVE_PATH, load_game, save_game
+from ui.formatter import format_event, format_turn_summary
 
-def _build_opening_prologue(state: GameState) -> str:
-    p = state.player
-    c = state.campaign
-    sec = c.sector
-    rank_name = RANK_SPECS[p.rank].name
-    enemy_gauge = round(100.0 - c.ally_gauge, 1)
-    mates = "、".join(f"{m.name}（{m.rank_title}）" for m in state.squad) or "なし"
+def build_initial_npcs() -> list[Npc]:
+    return [
+        Npc("noble_1", "ヴァレン卿", "第3中隊長・貴族子弟", NpcRole.NOBLE_OFFICER, trust=10, greed=45, note="手柄を焦る名門貴族の三男"),
+        Npc("sergeant_1", "バルド軍曹", "古参下士官", NpcRole.SERGEANT, trust=20, greed=15, note="叩き上げの古参兵。無謀な突撃を嫌う"),
+        Npc("comrade_1", "トマス", "同郷の二等槍兵", NpcRole.COMRADE, trust=45, greed=10, note="隣村出身の戦友"),
+        Npc("qm_1", "ゴルド", "輜重係・主計兵", NpcRole.QUARTERMASTER, trust=15, greed=40, note="物資を握る抜け目ない男"),
+    ]
 
-    return (
-        f"【序章・戦場ブリーフィング】  \n"
-        f"ヴァルハリア王国とガレリア帝国の全面戦争は激化の一途を辿っていた。"
-        f"徴兵令によって駆り出された{p.age}歳の元農民『{p.name}』は、十分な訓練も受けぬまま{rank_name}として最前線の槍衾に放り込まれる。  \n  \n"
-        f"■ 現在の戦場：{c.name}（第{c.day}日・開戦直前）  \n"
-        f"■ 地形・天候：{sec.terrain} ／ {sec.weather}  \n"
-        f"■ 初期戦況：ヴァルハリア王国軍 {c.ally_gauge}% ／ ガレリア帝国軍 {enemy_gauge}%  \n"
-        f"■ 周辺状況：{sec.left_flank} ｜ {sec.right_flank} ｜ 正面敵：{sec.enemy_unit}  \n"
-        f"■ 所属分隊の仲間：{mates}  \n"
-        f"中隊長ヴァレンティヌス子爵は平民兵を消耗品として前線へ押し出しており、現場はダリウス軍曹の怒号と新兵たちの荒い息遣いに満ちている。  \n"
-        f"まずは同郷の戦友バルドや分隊の仲間と共に初陣を生き残り、武功と識字を積み上げて成り上がれ。"
+def create_new_game() -> tuple[GameState, list[str]]:
+    player = Player(
+        name=INITIAL_PLAYER["name"],
+        age=INITIAL_PLAYER["age"],
+        rank=INITIAL_PLAYER["rank"],
+        merit=INITIAL_PLAYER["merit"],
+        literacy=INITIAL_PLAYER["literacy"],
+        stats={StatType(k): v for k, v in INITIAL_PLAYER["stats"].items()},
+        exp={StatType(k): v for k, v in INITIAL_PLAYER["exp"].items()},
+        status=HealthStatus(INITIAL_PLAYER["status"]),
+        fatigue=INITIAL_PLAYER["fatigue"],
+        money_copper=INITIAL_PLAYER["money_copper"],
+        equipment={
+            EquipSlot(k): Equipment(**v) for k, v in INITIAL_PLAYER["equipment"].items()
+        },
+        items=dict(INITIAL_PLAYER["items"]),
+        off_balance=False,
     )
-
+    name, ally_gauge, enemy_def, sector = generate_battlefield(0)
+    campaign = Campaign(
+        name=name,
+        day=INITIAL_CAMPAIGN["day"],
+        turn=INITIAL_CAMPAIGN["turn"],
+        ally_gauge=ally_gauge,
+        enemy_defense_mod=enemy_def,
+        phase=GamePhase.BATTLE,
+        campaign_index=0,
+        morale=INITIAL_CAMPAIGN["morale"],
+        sector=sector,
+    )
+    state = GameState(
+        player=player,
+        squad=generate_squad(5),
+        campaign=campaign,
+        npcs=build_initial_npcs(),
+        active_order=ActiveOrder(),
+    )
+    intro = generate_initial_scene(state)
+    return state, [intro]
 
 def init_session() -> None:
-    if "state" not in st.session_state:
-        st.session_state.state = create_new_game("カイン")
-    if "logs" not in st.session_state:
-        st.session_state.logs = [
-            f"[開始] 徴募兵『{st.session_state.state.player.name}（17歳・元農民・二等槍兵）』の戦場生活が始まった。"
-        ]
-    if "last_narration" not in st.session_state:
-        st.session_state.last_narration = _build_opening_prologue(st.session_state.state)
-    if "last_result" not in st.session_state:
-        st.session_state.last_result = None
-
-def _append_events(events: list[DomainEvent]) -> None:
-    for ev in events:
-        st.session_state.logs.append(format_event(ev))
-
-def _find_campaign_index(campaign_name: str) -> int:
-    for idx, c in enumerate(CAMPAIGNS):
-        if c["name"] == campaign_name:
-            return idx
-    return 0
-
-def _load_css() -> None:
-    css_path = Path(__file__).resolve().parent / "style.css"
-    if css_path.exists():
-        css_text = css_path.read_text(encoding="utf-8")
-        st.html(f"<style>{css_text}</style>")
-
+    if "game_state" not in st.session_state:
+        if DEFAULT_SAVE_PATH.exists():
+            try:
+                state, logs = load_game(DEFAULT_SAVE_PATH)
+                st.session_state.game_state = state
+                st.session_state.battle_logs = logs
+                return
+            except Exception:
+                pass
+        state, logs = create_new_game()
+        st.session_state.game_state = state
+        st.session_state.battle_logs = logs
 
 def render_sidebar(state: GameState) -> None:
-    _load_css()
     p = state.player
-    rank_info = RANK_SPECS[p.rank]
+    rank_name = RANK_SPECS[p.rank].name
+    next_req = get_next_rank_requirement(p.rank)
+    stance_label = "⚠️ 体勢崩れ（判定-4）" if p.off_balance else "体勢安定"
 
     with st.sidebar:
-        ai_status = "AI有効" if get_gemini_client() is not None else "ローカル"
-        st.markdown(f"**兵士台帳**")
-        st.markdown(f"**{p.name}**（{p.age}歳） / **{rank_info.name}**")
+        st.title("⚔ 成り上がり戦記")
+        st.caption(f"{p.name}（{p.age}歳）｜ **{rank_name}**")
 
-        # 基本ステータス（2x2高密度グリッド）
-        st.markdown(
-            f"""
-            <div class="status-grid">
-                <div>武功: <b>{p.merit}pt</b></div>
-                <div>識字: <b>Lv.{p.literacy}</b></div>
-                <div>状態: <b>{p.status.value}</b></div>
-                <div>所持金: <b>銅貨{p.money_copper}枚</b></div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+        c1, c2 = st.columns(2)
+        c1.metric("武功", f"{p.merit}")
+        c2.metric("所持金", f"{p.money_copper} 銅貨")
+        c3, c4 = st.columns(2)
+        c3.metric("状態", f"{p.status.value}")
+        c4.metric("疲労度", f"{p.fatigue}/100")
+        st.caption(f"識字率: **{p.literacy}/100** ｜ {stance_label}")
 
-        st.progress(min(100, p.fatigue) / 100.0, text=f"疲労度 {p.fatigue}/100")
+        if next_req:
+            st.caption(f"次階級 **{next_req.name}**：武功 {p.merit}/{next_req.min_merit}・識字 {p.literacy}/{next_req.min_literacy}")
 
-        # 能力値6項目（3x2超コンパクトグリッド）
-        stat_cells = "".join(
-            f'<div class="stat-cell">{s.value}<br><b>{val}</b> <span class="stat-exp">({p.exp.get(s, 0)}%)</span></div>'
-            for s, val in p.stats.items()
-        )
-        st.markdown(f'<div class="stat-grid">{stat_cells}</div>', unsafe_allow_html=True)
+        with st.expander("📊 能力値・経験値", expanded=True):
+            for st_type in StatType:
+                val = p.stats.get(st_type, 0)
+                exp = p.exp.get(st_type, 0)
+                st.write(f"- **{st_type.value}**: `{val}`（EXP {exp}/100）")
 
-        st.divider()
-        with st.expander("上官・戦友・敵将（人間関係）", expanded=True):
-            for npc in state.npcs:
-                st.markdown(
-                    f"- **{npc.name}** [{npc.role.value}] 信頼 `{npc.trust:+d}`"
-                    f"<span class='npc-note'>{npc.title}：{npc.note}</span>",
-                    unsafe_allow_html=True,
-                )
-
-        with st.expander("装備・携行品", expanded=False):
+        with st.expander("🛡 装備・所持品", expanded=True):
             for slot, eq in p.equipment.items():
-                tag = "[破壊]" if eq.broken else f"損耗{eq.wear}%"
-                st.markdown(f"- **{slot.value}**: {eq.name} `{tag}`")
-            st.markdown("---")
-            st.markdown(" / ".join(f"{k}: **{v}**" for k, v in p.items.items()))
+                br = "【破損】" if eq.broken else f"損耗 {eq.wear}%"
+                st.write(f"- {slot.value}: **{eq.name}**（{br}）")
+            st.write(f"- 包帯: `{p.items.get('包帯', 0)}` ｜ 食糧: `{p.items.get('食糧(日分)', 0)}`日分")
 
-        with st.expander(f"直属指揮部隊（上限 {rank_info.squad_max}名）", expanded=False):
-            if not state.squad:
-                st.caption("直属の部下なし（伍長昇進で開放）")
-            else:
-                for m in state.squad:
-                    st.markdown(f"- {m.name}｜**{m.status.value}**（練度 {m.skill}）")
-
-        squad_label = (
-            f"直属指揮部隊（上限 {rank_info.squad_max}名）"
-            if p.rank >= 3
-            else "所属分隊の仲間（第2小隊・第1分隊）"
-        )
-        with st.expander(squad_label, expanded=True):
-            if not state.squad:
-                st.caption("現在同隊の生存兵なし")
-            else:
-                for m in state.squad:
-                    st.markdown(
-                        f"- **{m.name}** [{m.rank_title}]｜**{m.status.value}**（練度 {m.skill}）"
-                        f"<span class='npc-note'>{m.trait}</span>",
+        with st.expander("👥 分隊・戦友（直属5名）", expanded=True):
+            alive_cnt = sum(1 for m in state.squad if m.status != HealthStatus.DEAD)
+            st.caption(f"自軍分隊 稼働：**{alive_cnt}/{len(state.squad)}名**（＋主人公）")
+            for m in state.squad:
+                if m.status == HealthStatus.DEAD:
+                    st.write(f"- ~~{m.name}（{m.rank_title}）~~：**戦死**（{m.injury_detail}）")
+                else:
+                    st.write(
+                        f"- **{m.name}**（{m.rank_title}／練度{m.skill}）：{m.status.value}｜損耗{m.weapon_wear}%  \n"
+                        f"  <small>特性：{m.trait} ／ {m.quote}</small>",
                         unsafe_allow_html=True,
                     )
 
-        st.divider()
-        c_save, c_load = st.columns(2)
-        if c_save.button("セーブ", use_container_width=True):
-            save_game(state)
-            st.toast("save_data.json に保存しました")
-        if c_load.button("ロード", use_container_width=True):
-            if Path("save_data.json").exists():
-                st.session_state.state = load_game()
-                st.session_state.logs.append("[システム] セーブデータを読み込みました。")
-                st.rerun()
-            else:
-                st.warning("セーブデータがありません。")
+        with st.expander("🎖 関係人物・上官", expanded=False):
+            for n in state.npcs:
+                st.write(f"- **{n.name}**（{n.title}）：信頼 `{n.trust}`")
 
-        with st.expander("新規ゲームからやり直す", expanded=False):
-            new_name = st.text_input("主人公名", value="カイン")
-            if st.button("新規開始（二等槍兵・武功0）", type="secondary", use_container_width=True):
-                new_state = create_new_game(new_name.strip() or "カイン")
-                st.session_state.state = new_state
-                st.session_state.logs = [f"[開始] 徴募兵『{new_state.player.name}』の新たな戦場生活が始まった。"]
-                st.session_state.last_narration = _build_opening_prologue(new_state)
-                st.session_state.last_result = None
-                st.rerun()
+        st.divider()
+        col_s1, col_s2 = st.columns(2)
+        if col_s1.button("💾 保存", use_container_width=True):
+            save_game(state, st.session_state.battle_logs)
+            st.toast("戦況を保存しました。")
+        if col_s2.button("🔄 最初から", use_container_width=True):
+            new_s, new_l = create_new_game()
+            st.session_state.game_state = new_s
+            st.session_state.battle_logs = new_l
+            save_game(new_s, new_l)
+            st.rerun()
 
 def render_battle_view(state: GameState) -> None:
     c = state.campaign
-
-    if state.player.status == HealthStatus.DEAD:
-        st.error(
-            f"【戦死】{state.player.name}は戦場に散った……。最終階級：{RANK_SPECS[state.player.rank].name}（累計武功 {state.player.merit}pt）"
-        )
-        return
-    if c.ally_gauge <= 0.0:
-        st.error("🏳【敗北・総崩れ】味方戦線が崩壊し、自軍は敗走した……。")
-        return
-    if c.ally_gauge >= 100.0:
-        _append_events(enter_intermission(state))
-        st.rerun()
-
-    st.header(c.name)
-    st.caption(f"戦役 第{c.day}日 ／ 第{c.turn}ターン")
-
-    # 周辺戦況・環境パネル
     sec = c.sector
+    enemy_gauge = round(100.0 - c.ally_gauge, 1)
+    stance_tag = " ｜ ⚠️ **体勢崩れ（判定-4）**" if state.player.off_balance else ""
+
+    st.markdown(
+        f"### {c.name}  \n"
+        f"**第{c.day}日・{c.turn}T** ｜ 士気 **{c.morale}/100** ｜ "
+        f"🟦 王国軍 **{c.ally_gauge}%**（残約{sec.ally_total_alive:,}/{sec.ally_total_initial:,}名） vs "
+        f"🟥 帝国軍 **{enemy_gauge}%**（残約{sec.enemy_total_alive:,}/{sec.enemy_total_initial:,}名）"
+        f"{stance_tag}"
+    )
+    st.progress(c.ally_gauge / 100.0)
+
     st.markdown(
         f"""
         <div class="status-grid">
-            <div><b>地形</b>: {sec.terrain}</div>
+            <div><b>地形</b>: {sec.terrain}（防衛補正 {sec.defense_penalty}）</div>
             <div><b>天候</b>: {sec.weather}</div>
             <div><b>{sec.left_flank}</b></div>
             <div><b>{sec.right_flank}</b></div>
-            <div style="grid-column: span 2;"><b>正面敵部隊</b>: {sec.enemy_unit} ／ <i>{sec.frontline_note}</i></div>
+            <div style="grid-column: span 2;"><b>正面敵軍団</b>: {sec.enemy_unit} ／ <i>{sec.frontline_note}</i></div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    # 上官からの強制命令（無茶命令）バナー表示
+    with st.container(border=True):
+        alive_enemy_cnt = sum(1 for e in sec.enemy_squad if e.status != HealthStatus.DEAD)
+        total_enemy_cnt = len(sec.enemy_squad)
+        alive_mates = [m for m in state.squad[:5] if m.status != HealthStatus.DEAD]
+
+        lines = [f"**⚔ 局地交戦（{sec.engagement_range}）**"]
+        if sec.enemy_squad:
+            lines.append(f"**【目の前の敵分隊・第{sec.enemy_wave}波（稼働 {alive_enemy_cnt}/{total_enemy_cnt}名）】**")
+            for idx, e in enumerate(sec.enemy_squad):
+                if e.status == HealthStatus.DEAD:
+                    lines.append(f"・~~{e.label}（{e.weapon}）~~：撃破済（{e.injury_detail}）")
+                else:
+                    prefix = "▶ " if idx == 0 else "・"
+                    lines.append(
+                        f"{prefix}**{e.label}**（{e.position}／{e.weapon}｜練度{e.skill}・{e.status.value}）：{e.next_move}"
+                    )
+        lines.append(f"**【自軍分隊・第2小隊第1分隊（主人公＋稼働 {len(alive_mates)}/{len(state.squad[:5])}名）】**")
+        for m in alive_mates:
+            lines.append(f"・**{m.name}**（{m.position}｜練度{m.skill}・{m.status.value}）：{m.current_action}")
+        st.markdown("  \n".join(lines))
+
     if state.active_order.order_type != OrderType.NONE:
-        st.warning(
-            f"📜 **【{state.active_order.order_type.value}】** 発令者：{state.active_order.issuer_name}  \n  \n"
-            f"{state.active_order.description}"
-        )
+        st.warning(f"**【上官命令：{state.active_order.issuer_name}】** {state.active_order.description}")
 
-    enemy_gauge = round(100.0 - c.ally_gauge, 1)
-    g_col1, g_col2 = st.columns([3, 1])
-    with g_col1:
-        st.write(
-            f"**優勢ゲージ**：🟦 ヴァルハリア王国軍 **{c.ally_gauge}%** vs 🟥 ガレリア帝国軍 **{enemy_gauge}%**"
-        )
-        st.progress(c.ally_gauge / 100.0)
-    with g_col2:
-        st.write(f"(戦況寄与上限 +{RANK_SPECS[state.player.rank].war_cap}%)")
-
-    if st.session_state.last_narration:
-        st.subheader("📖 戦場描写")
-        st.info(st.session_state.last_narration)
-
-    if st.session_state.last_result is not None:
-        res: TurnResult = st.session_state.last_result
-        d = res.roll
-        macro_msg = format_macro_message(res.macro_code, res.macro_delta)
-        with st.expander(f"🎲 第{res.turn_number}ターン 厳格判定ログ（{res.outcome.value}）", expanded=True):
-            st.write(
-                f"**ダイス内訳**：1d50[`{d.raw}`] + {res.stat_used.value}[`{d.stat}`] + 分隊[`{d.squad}`] "
-                f"+ 状況/援護[`{d.tactic}`] + 疲労[`{d.fatigue}`] + 負傷[`{d.injury}`] + 盾[`{d.shield}`] "
-                f"= **達成値 `{d.total}`**（目標値 `{d.target_dc}`）"
-            )
-            st.write(f"**戦況変動**：局地寄与 `{res.local_war_impact:+}%` ／ マクロ戦況 `{macro_msg}`")
-            for ev in res.events:
-                st.write(f"- {format_event(ev)}")
+    for idx, entry in enumerate(st.session_state.battle_logs[-6:]):
+        with st.container(border=True):
+            st.markdown(entry)
 
     st.divider()
-    st.subheader("行動・号令の宣言")
-    with st.form("battle_action_form", clear_on_submit=True, border=False):
-        action_text = st.text_area(
-            "戦場での具体的な行動や、直属分隊（現在の指揮範囲内）への号令を入力してください",
-        )
-        col_btn1, col_btn2 = st.columns([3, 1])
-        submitted = col_btn1.form_submit_button("⚔ 行動を実行してターン進行", type="primary", use_container_width=True)
-        first_aid = col_btn2.form_submit_button("🩹 戦場応急処置", use_container_width=True)
 
-        if first_aid:
-            _append_events(use_field_first_aid(state))
+    col_act, col_aid = st.columns([4, 1])
+    with col_aid:
+        st.write("")
+        st.write("")
+        if st.button("🩹 応急処置\n(包帯消費)", use_container_width=True):
+            aid_evs = use_field_first_aid(state)
+            aid_log = "\n".join(f"- {format_event(e)}" for e in aid_evs)
+            st.session_state.battle_logs.append(f"#### 戦場応急処置\n{aid_log}")
+            save_game(state, st.session_state.battle_logs)
             st.rerun()
 
-        if submitted and action_text.strip():
-            with st.spinner("厳格戦術査定 ＆ 戦場乱数処理中..."):
-                parsed = parse_player_action(state, action_text.strip())
-                st.session_state.logs.append(f"🔍 {parsed.reasoning}")
+    with col_act:
+        with st.form("battle_action_form", clear_on_submit=True):
+            sample_mate = next((m.name for m in state.squad if m.status != HealthStatus.DEAD), "トマス")
+            action_text = st.text_input(
+                "次の行動を入力（協力する仲間の名前や、狙う敵兵・戦術を自由記述）",
+                placeholder=f"例：{sample_mate}と大盾を重ねて正面の徴募新兵の槍を受け止め、足元を払い突く",
+            )
+            submitted = st.form_submit_button("⚔ 行動を実行する", type="primary", use_container_width=True)
 
-                result = step_battle_turn(
-                    state=state,
-                    action_text=action_text.strip(),
-                    stat_key=parsed.stat_key,
-                    target_dc=parsed.target_dc,
-                    tactic_bonus=parsed.tactic_bonus,
-                )
-                narration = generate_battle_narration(state, result)
+    if submitted:
+        chosen = action_text.strip() or "大盾を構え、分隊と息を合わせて戦列を維持する"
+        res = step_battle_turn(state, chosen)
+        narrative = generate_turn_narrative(state, res)
+        summary = format_turn_summary(res)
+        st.session_state.battle_logs.append(f"{narrative}\n\n---\n{summary}")
 
-                st.session_state.last_result = result
-                st.session_state.last_narration = narration
-                st.session_state.logs.append(
-                    f"[第{result.turn_number}T] {result.outcome.value}（武功+{result.merit_gained}pt / 自軍{result.new_ally_gauge}%）"
-                )
-            st.rerun()
+        if state.player.status == HealthStatus.DEAD:
+            c.phase = GamePhase.GAME_OVER
+        elif c.ally_gauge >= 100.0:
+            c.phase = GamePhase.INTERMISSION
+        elif c.ally_gauge <= 0.0:
+            c.phase = GamePhase.GAME_OVER
 
+        save_game(state, st.session_state.battle_logs)
+        st.rerun()
 
 def render_intermission_view(state: GameState) -> None:
     c = state.campaign
-    camp_idx = _find_campaign_index(c.name)
+    p = state.player
+    st.success(f"🎉 **{c.name} に勝利！** 部隊は後方陣地へ帰還し、次の戦役までの休養期間（{BATTLE_CFG.intermission_days}日分）に入った。")
 
-    if c.day <= 0:
-        _append_events(advance_to_next_campaign(state, camp_idx + 1))
-        st.session_state.last_narration = ""
-        st.session_state.last_result = None
-        st.rerun()
+    for entry in st.session_state.battle_logs[-3:]:
+        with st.container(border=True):
+            st.markdown(entry)
 
-    st.header(f"戦間期・王国軍野営地（次の進軍まで残り {c.day}日）")
-    st.write("戦役勝利後の休養・再編期間です。武功が基準に達していても、**識字レベルや能力条件**を満たさないと昇進できません。")
+    st.subheader("🏕 陣中行動・補給")
+    col1, col2, col3, col4 = st.columns(4)
 
-    st.subheader("日数を消費する行動（1日経過）")
-    b1, b2, b3, b4 = st.columns(4)
-    if b1.button("徹底休養・治療  \n(疲労回復・傷治癒)", use_container_width=True):
-        _append_events(action_rest_and_heal(state))
-        st.rerun()
-    if b2.button("識字・軍略学習  \n(昇進条件・知略強化)", use_container_width=True):
-        _append_events(action_study_literacy_and_tactics(state))
-        st.rerun()
-    if b3.button("個人鍛錬  \n(白兵・耐久強化)", use_container_width=True):
-        _append_events(action_train_combat_and_command(state, "combat"))
-        st.rerun()
-    if b4.button("分隊連携訓練  \n(指揮・部下練度強化)", use_container_width=True):
-        _append_events(action_train_combat_and_command(state, "command"))
-        st.rerun()
+    with col1:
+        if st.button("💤 休養と訓練", use_container_width=True):
+            evs = perform_camp_activity(state, "rest_train")
+            st.session_state.battle_logs.append("#### 陣中行動：休養と訓練\n" + "\n".join(f"- {format_event(e)}" for e in evs))
+            save_game(state, st.session_state.battle_logs)
+            st.rerun()
 
-    st.subheader("野営地での交流・政治工作（1日経過）")
-    n1, n2 = st.columns(2)
-    if n1.button("戦友と焚き火で語らう  \n(信頼度+15 / 疲労-15 / 交渉経験)", use_container_width=True):
-        _append_events(interact_with_comrade(state))
-        st.rerun()
-    if n2.button("貴族上官へ具申・付け届け  \n(銅貨3枚消費 / 信頼度UP / 横取り対策)", use_container_width=True):
-        _append_events(lobby_noble_officer(state))
-        st.rerun()
+    with col2:
+        if st.button("📖 従軍書記に読み書きを習う\n(銅貨15枚)", use_container_width=True):
+            evs = perform_camp_activity(state, "study")
+            st.session_state.battle_logs.append("#### 陣中行動：識字学習\n" + "\n".join(f"- {format_event(e)}" for e in evs))
+            save_game(state, st.session_state.battle_logs)
+            st.rerun()
+
+    with col3:
+        if st.button("🍻 酒場で軍曹・戦友と語らう\n(銅貨10枚)", use_container_width=True):
+            evs = perform_camp_activity(state, "socialize")
+            st.session_state.battle_logs.append("#### 陣中行動：陣中交流\n" + "\n".join(f"- {format_event(e)}" for e in evs))
+            save_game(state, st.session_state.battle_logs)
+            st.rerun()
+
+    with col4:
+        if st.button("🏥 軍医の治療を受ける\n(銅貨20枚)", use_container_width=True):
+            evs = treat_injury_in_camp(state)
+            st.session_state.battle_logs.append("#### 陣中行動：軍医の治療\n" + "\n".join(f"- {format_event(e)}" for e in evs))
+            save_game(state, st.session_state.battle_logs)
+            st.rerun()
 
     st.divider()
-    st.subheader("従軍鍛冶屋・商人（日数消費なし）")
-    if st.button("損傷した全装備を鍛冶屋で一括修繕する"):
-        _append_events(repair_all_equipment(state))
-        st.rerun()
+    col_shop, col_rep = st.columns(2)
 
-    shop_cols = st.columns(2)
-    for idx, item in enumerate(SHOP_ITEMS):
-        with shop_cols[idx % 2]:
-            label = f"[購入] {item['name']}（銅貨 {item['price']}枚） - {item['desc']}"
-            if st.button(label, key=f"shop_{item['id']}", use_container_width=True):
-                _append_events(buy_shop_item(state, item["id"]))
+    with col_shop:
+        st.markdown("#### 🛒 輜重隊・物資購入")
+        for item_name, price in SHOP_ITEMS.items():
+            if st.button(f"{item_name} を購入（銅貨 {price} 枚）", key=f"buy_{item_name}", use_container_width=True):
+                evs = buy_shop_item(state, item_name)
+                st.session_state.battle_logs.append("#### 物資購入\n" + "\n".join(f"- {format_event(e)}" for e in evs))
+                save_game(state, st.session_state.battle_logs)
+                st.rerun()
+
+    with col_rep:
+        st.markdown("#### 🔨 鍛冶屋・装備修理＆補充")
+        for slot, eq in p.equipment.items():
+            if eq.wear > 0 or eq.broken:
+                cost = max(5, eq.wear // 4)
+                if st.button(f"{eq.name} を修理（損耗{eq.wear}% → 0%｜銅貨 {cost} 枚）", key=f"rep_{slot.value}", use_container_width=True):
+                    evs = repair_equipment(state, slot)
+                    st.session_state.battle_logs.append("#### 装備修理\n" + "\n".join(f"- {format_event(e)}" for e in evs))
+                    save_game(state, st.session_state.battle_logs)
+                    st.rerun()
+
+        missing_cnt = sum(1 for m in state.squad if m.status == HealthStatus.DEAD)
+        if missing_cnt > 0:
+            if st.button(f"👥 欠員補充を要請する（戦死 {missing_cnt} 名分）", use_container_width=True):
+                evs = recruit_squad_replacements(state)
+                st.session_state.battle_logs.append("#### 分隊補充\n" + "\n".join(f"- {format_event(e)}" for e in evs))
+                save_game(state, st.session_state.battle_logs)
                 st.rerun()
 
     st.divider()
-    if st.button("戦間期を切り上げて次の戦役へ進軍する", type="primary", use_container_width=True):
-        state.campaign.day = 0
+    if st.button("🚩 次の戦役へ出陣する", type="primary", use_container_width=True):
+        evs = deploy_next_campaign(state)
+        intro = generate_initial_scene(state)
+        ev_str = "\n".join(f"- {format_event(e)}" for e in evs)
+        st.session_state.battle_logs.append(f"#### 次期戦役へ出陣\n{ev_str}\n\n{intro}")
+        save_game(state, st.session_state.battle_logs)
         st.rerun()
+
+def render_gameover_view(state: GameState) -> None:
+    p = state.player
+    c = state.campaign
+    if p.status == HealthStatus.DEAD:
+        st.error(f"💀 **{p.name} は {c.name}（第{c.day}日・{c.turn}ターン）にて戦死した……。**")
+    else:
+        st.error(f"🏳 **王国軍の戦線が崩壊（戦況 0%）。** {p.name} は敗走の混乱の中で消息を絶った……。")
+
+    for entry in st.session_state.battle_logs[-3:]:
+        with st.container(border=True):
+            st.markdown(entry)
+
+    if st.button("🔄 新たな兵士として最初からやり直す", type="primary", use_container_width=True):
+        new_s, new_l = create_new_game()
+        st.session_state.game_state = new_s
+        st.session_state.battle_logs = new_l
+        save_game(new_s, new_l)
+        st.rerun()
+
+def main() -> None:
+    st.set_page_config(page_title="成り上がり戦記", page_icon="⚔", layout="wide")
+    st.markdown(
+        """
+        <style>
+        .status-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 6px 16px;
+            background-color: rgba(128, 128, 128, 0.12);
+            padding: 10px 14px;
+            border-radius: 6px;
+            margin-bottom: 10px;
+            font-size: 0.92rem;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+    init_session()
+    state: GameState = st.session_state.game_state
+    render_sidebar(state)
+
+    if state.campaign.phase == GamePhase.BATTLE:
+        render_battle_view(state)
+    elif state.campaign.phase == GamePhase.INTERMISSION:
+        render_intermission_view(state)
+    else:
+        render_gameover_view(state)
+
+if __name__ == "__main__":
+    main()

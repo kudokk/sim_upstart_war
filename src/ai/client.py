@@ -36,8 +36,8 @@ def generate_with_fallback(
         except Exception as e:
             last_error = e
             err_str = str(e)
-            if "503" in err_str or "429" in err_str or "UNAVAILABLE" in err_str or "NOT_FOUND" in err_str:
-                time.sleep(0.5)
+            if any(k in err_str for k in ["503", "429", "404", "UNAVAILABLE", "NOT_FOUND", "RESOURCE_EXHAUSTED"]):
+                time.sleep(0.3)
                 continue
             raise
 

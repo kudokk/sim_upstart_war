@@ -1,50 +1,42 @@
-from enum import StrEnum
+from enum import Enum
 
+class StatType(str, Enum):
+    SPEAR = "槍術"
+    SHIELD = "盾術"
+    ENDURANCE = "持久力"
+    OBSERVE = "観察"
+    TACTICS = "戦術"
+    COMMAND = "指揮"
 
-class HealthStatus(StrEnum):
+class HealthStatus(str, Enum):
     HEALTHY = "健康"
     LIGHT_INJURY = "軽傷"
     HEAVY_INJURY = "重傷"
     DEAD = "戦死"
 
-
-class GamePhase(StrEnum):
-    BATTLE = "battle"
-    INTERMISSION = "intermission"
-    COMPLETED = "completed"
-
-
-class StatType(StrEnum):
-    MELEE = "白兵"
-    RANGED = "射撃"
-    COMMAND = "指揮"
-    TACTICS = "知略"
-    ENDURANCE = "耐久"
-    NEGOTIATION = "交渉"
-
-
-class EquipSlot(StrEnum):
-    MAIN_WEAPON = "長槍"
+class EquipSlot(str, Enum):
+    MAIN_WEAPON = "主武装"
     SHIELD = "盾"
-    HELMET = "兜"
-    ARMOR = "鎧"
-    SUB_WEAPON = "副武装"
+    ARMOR = "防具"
 
+class OutcomeType(str, Enum):
+    CRITICAL_SUCCESS = "大成功"
+    SUCCESS_WITH_FRICTION = "成功（痛み分け）"
+    STALEMATE = "膠着"
+    FAILURE_WITH_FRICTION = "失敗"
 
-class OutcomeType(StrEnum):
-    CRITICAL_SUCCESS = "大成功（摩擦なし）"
-    SUCCESS_WITH_FRICTION = "成功（戦場の摩擦発生・代償あり）"
-    STALEMATE = "膠着・押し返し失敗"
-    FAILURE_WITH_FRICTION = "失敗（戦場の摩擦発生・痛手）"
+class GamePhase(str, Enum):
+    BATTLE = "戦場フェーズ"
+    INTERMISSION = "陣中・幕間フェーズ"
+    GAME_OVER = "戦死・敗走"
 
-class NpcRole(StrEnum):
+class NpcRole(str, Enum):
     NOBLE_OFFICER = "貴族上官"
-    VETERAN_NCO = "叩き上げ上官"
+    SERGEANT = "古参軍曹"
     COMRADE = "戦友"
-    ENEMY_COMMANDER = "敵将"
+    QUARTERMASTER = "輜重係"
 
-class OrderType(StrEnum):
-    NONE = "通常自由行動"
-    RECKLESS_CHARGE = "無茶な正面突撃命令"
-    SUICIDAL_REARGUARD = "死守・殿軍命令"
-    CREDIT_THEFT_WATCH = "功績監視（横取り警戒）"
+class OrderType(str, Enum):
+    NONE = "命令なし"
+    RECKLESS_CHARGE = "無謀な突撃命令"
+    HOLD_THE_LINE = "戦線死守命令"

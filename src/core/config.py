@@ -1,75 +1,76 @@
 from dataclasses import dataclass
-from typing import Any
-from core.enums import EquipSlot, StatType
-
+from core.enums import EquipSlot, HealthStatus, StatType
 
 @dataclass(frozen=True)
 class RankSpec:
-    rank_id: int
+    rank: int
     name: str
-    req_merit: int
-    req_literacy: int
-    req_desc: str
-    squad_max: int
+    min_merit: int
+    min_literacy: int
+    min_stats: dict[StatType, int]
     war_cap: float
+    daily_pay: int
 
-
-RANK_SPECS: dict[int, RankSpec] = {
-    1: RankSpec(1, "二等槍兵", 0, 0, "なし", 0, 0.5),
-    2: RankSpec(2, "一等槍兵", 20, 1, "識字1以上", 0, 0.8),
-    3: RankSpec(3, "伍長（分隊長）", 50, 1, "識字1以上", 10, 1.5),
-    4: RankSpec(4, "軍曹（小隊長）", 120, 2, "識字2以上 & (指揮2 or 知略2)", 30, 2.0),
-    5: RankSpec(5, "曹長（小隊長補佐/先任）", 220, 2, "識字2以上 & 指揮2以上", 40, 3.0),
-    6: RankSpec(6, "少尉（中隊長代理）", 350, 3, "識字3以上 & 指揮3 & 知略2", 100, 5.0),
-}
-
-
-def meets_rank_stat_requirement(rank_id: int, stats: dict[StatType, int]) -> bool:
-    if rank_id == 4:
-        return stats[StatType.COMMAND] >= 2 or stats[StatType.TACTICS] >= 2
-    if rank_id == 5:
-        return stats[StatType.COMMAND] >= 2
-    if rank_id == 6:
-        return stats[StatType.COMMAND] >= 3 and stats[StatType.TACTICS] >= 2
-    return True
-
+RANK_SPECS: list[RankSpec] = [
+    RankSpec(0, "二等徴募兵", 0, 0, {}, 0.8, 2),
+    RankSpec(1, "一等槍兵", 15, 10, {StatType.SPEAR: 2}, 1.2, 4),
+    RankSpec(2, "分隊長", 45, 25, {StatType.SPEAR: 3, StatType.TACTICS: 2}, 1.8, 8),
+    RankSpec(3, "小隊長", 95, 45, {StatType.TACTICS: 4, StatType.COMMAND: 3}, 2.8, 15),
+    RankSpec(4, "中隊長", 170, 65, {StatType.TACTICS: 6, StatType.COMMAND: 5}, 4.5, 30),
+    RankSpec(5, "大隊長", 280, 80, {StatType.TACTICS: 8, StatType.COMMAND: 7}, 7.0, 60),
+]
 
 @dataclass(frozen=True)
-class BattleConstants:
-    friction_threshold: int = 25
-    critical_death_roll: int = 1
-    base_danger_limit: int = 5
-    broken_shield_danger_add: int = 3
-    high_fatigue_threshold: int = 80
-    high_fatigue_danger_add: int = 2
+class BattleConfig:
+    base_dc: int = 12
+    turns_per_day: int = 6
     intermission_days: int = 3
+    friction_band: int = 3
+    stat_cap: int = 12
 
+BATTLE_CFG = BattleConfig()
 
-BATTLE_CFG = BattleConstants()
-
-CAMPAIGNS: list[dict[str, Any]] = [
-    {"name": "第一次戦役【国境の村・小規模遭遇戦】", "ally_gauge": 48.0, "enemy_defense_mod": 0},
-    {"name": "第二次戦役【黒鉄の砦・防衛戦】", "ally_gauge": 45.0, "enemy_defense_mod": -2},
-    {"name": "第三次戦役【アルダリア大平原・六万大会戦】", "ally_gauge": 46.0, "enemy_defense_mod": -3},
-    {"name": "第四次戦役【帝国最終防衛線『ヴァル・カザフ要塞』総攻撃】", "ally_gauge": 52.0, "enemy_defense_mod": -4},
-]
-
-CAMPAIGN_REWARD_COPPER: dict[int, int] = {
-    1: 12,
-    2: 20,
-    3: 45,
-    4: 80,
-    5: 130,
-    6: 220,
+INITIAL_PLAYER = {
+    "name": "カイル",
+    "age": 18,
+    "rank": 0,
+    "merit": 0,
+    "literacy": 15,
+    "stats": {
+        StatType.SPEAR.value: 1,
+        StatType.SHIELD.value: 1,
+        StatType.ENDURANCE.value: 1,
+        StatType.OBSERVE.value: 1,
+        StatType.TACTICS.value: 0,
+        StatType.COMMAND.value: 0,
+    },
+    "exp": {st.value: 0 for st in StatType},
+    "status": HealthStatus.HEALTHY.value,
+    "fatigue": 10,
+    "money_copper": 25,
+    "equipment": {
+        EquipSlot.MAIN_WEAPON.value: {"name": "支給の鉄穂槍", "wear": 10, "broken": False},
+        EquipSlot.SHIELD.value: {"name": "鉄縁の木製大盾", "wear": 15, "broken": False},
+        EquipSlot.ARMOR.value: {"name": "継ぎ接ぎの革胸当て", "wear": 12, "broken": False},
+    },
+    "items": {"包帯": 2, "食糧(日分)": 3},
 }
 
-SHOP_ITEMS: list[dict[str, Any]] = [
-    {"id": "1", "category": "equip", "slot": EquipSlot.MAIN_WEAPON, "name": "鋼鉄製スパイク付き長槍(3.2m)", "price": 18, "desc": "白兵・対騎兵の主力武器"},
-    {"id": "2", "category": "equip", "slot": EquipSlot.SHIELD, "name": "王国軍制式 大型鉄張り丸盾", "price": 15, "desc": "矢と剣撃を防ぐ頑丈な大盾"},
-    {"id": "3", "category": "equip", "slot": EquipSlot.ARMOR, "name": "革補強ギャンベゾン", "price": 10, "desc": "軽装兵向けの厚手綿入れ防具"},
-    {"id": "4", "category": "equip", "slot": EquipSlot.ARMOR, "name": "下士官用 軽鎖帷子＋ギャンベゾン", "price": 24, "desc": "斬撃に強い二重装甲"},
-    {"id": "5", "category": "item", "key": "包帯(回)", "amount": 1, "name": "清潔な麻布包帯(1回分)", "price": 2, "desc": "軽傷の応急処置に使用"},
-    {"id": "6", "category": "item", "key": "軟膏(個)", "amount": 1, "name": "薬草の傷軟膏(1個)", "price": 3, "desc": "包帯と併用して軽傷を回復"},
-    {"id": "7", "category": "item", "key": "薬草酒(本)", "amount": 1, "name": "上等な薬草酒(1本)", "price": 4, "desc": "戦間期の休養回復量を増加"},
-    {"id": "8", "category": "item", "key": "火打石", "amount": 1, "name": "火打石セット", "price": 2, "desc": "火攻め・野営工作に使用"},
-]
+INITIAL_CAMPAIGN = {
+    "name": "第1次戦役：アッシュフォード大平原の会戦",
+    "day": 1,
+    "turn": 1,
+    "ally_gauge": 45.0,
+    "enemy_defense_mod": 0,
+    "morale": 65,
+}
+
+SHOP_ITEMS: dict[str, int] = {
+    "包帯": 8,
+    "食糧(日分)": 5,
+}
+
+def get_next_rank_requirement(current_rank: int) -> RankSpec | None:
+    if current_rank + 1 < len(RANK_SPECS):
+        return RANK_SPECS[current_rank + 1]
+    return None
