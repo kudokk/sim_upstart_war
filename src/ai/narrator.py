@@ -1,12 +1,12 @@
-import os
 import random
-from google import genai
+
+from google.genai import types
+
+from ai.client import generate_with_fallback, get_gemini_client
 from core.config import RANK_SPECS
 from core.enums import HealthStatus, OrderType, OutcomeType
 from core.models import GameState, TurnResult
 from ui.formatter import format_event
-
-GEMINI_MODEL = "gemini-2.5-flash"
 
 SYSTEM_PROMPT = """あなたは重厚で泥臭いローファンタジー戦記小説の語り手である。
 主人公は王国の最底辺の平民徴募兵から始まる一兵卒（または下級分隊長）だ。
@@ -17,15 +17,6 @@ SYSTEM_PROMPT = """あなたは重厚で泥臭いローファンタジー戦記�
 4. 物語の文体は硬派で臨場感のある三人称視点（常体・だ／である調）とし、350〜550文字程度で簡潔かつ濃密にまとめること。
 5. システム用語（DC、ダイス、数値、ゲージ%など）は小説の地の文に直接出さず、戦場の情景として表現すること。
 """
-
-def _get_gemini_client() -> genai.Client | None:
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        return None
-    try:
-        return genai.Client(api_key=api_key)
-    except Exception:
-        return None
 
 def _build_battle_context_snapshot(state: GameState) -> str:
     p = state.player
@@ -70,17 +61,20 @@ def generate_initial_scene(state: GameState) -> str:
     lead_enemy = sec.enemy_squad[0] if sec.enemy_squad else None
     enemy_desc = f"{lead_enemy.label}（{lead_enemy.weapon}）" if lead_enemy else "帝国軍の前衛"
 
-    client = _get_gemini_client()
+    client = get_gemini_client()
     if client is not None:
         prompt = (
             f"{_build_battle_context_snapshot(state)}\n\n"
             "上記状況で戦役が開幕し、数千の兵がぶつかる戦列の中で主人公の分隊が最前線で敵前衛と接触した瞬間の導入描写を書け。"
         )
         try:
-            resp = client.models.generate_content(
-                model=GEMINI_MODEL,
+            resp = generate_with_fallback(
+                client,
                 contents=prompt,
-                config={"system_instruction": SYSTEM_PROMPT, "temperature": 0.8},
+                config=types.GenerateContentConfig(
+                    system_instruction=SYSTEM_PROMPT,
+                    temperature=0.8,
+                ),
             )
             if resp.text and resp.text.strip():
                 return resp.text.strip()
@@ -101,7 +95,11 @@ def generate_turn_narrative(state: GameState, res: TurnResult) -> str:
     p = state.player
     c = state.campaign
     sec = c.sector
-    events_summary = "\n".join(f"- {format_event(ev)}" for ev in res.events) if res.events else "- 特筆すべき付随イベントなし"
+    events_summary = (
+        "\n".join(f"- {format_event(ev)}" for ev in res.events)
+        if res.events
+        else "- 特筆すべき付随イベントなし"
+    )
 
     roll_notes = []
     for idx, rb in enumerate(res.sub_rolls, start=1):
@@ -110,7 +108,7 @@ def generate_turn_narrative(state: GameState, res: TurnResult) -> str:
         extra = " / ".join(x for x in [rb.partner_note, rb.enemy_note] if x)
         roll_notes.append(f"行動{idx}『{rb.sub_action}』[{rb.stat_used.value}]: {status_txt}{fric_txt} {extra}")
 
-    client = _get_gemini_client()
+    client = get_gemini_client()
     if client is not None:
         prompt = (
             f"{_build_battle_context_snapshot(state)}\n\n"
@@ -123,16 +121,18 @@ def generate_turn_narrative(state: GameState, res: TurnResult) -> str:
             "上記の事実（特に協力した仲間の動き、対峙した敵兵の練度や武装、体勢崩れや負傷の有無、左右翼と数千人規模の戦列全体の押し合い）を忠実に反映し、泥臭く臨場感のある戦場描写を書け。"
         )
         try:
-            resp = client.models.generate_content(
-                model=GEMINI_MODEL,
+            resp = generate_with_fallback(
+                client,
                 contents=prompt,
-                config={"system_instruction": SYSTEM_PROMPT, "temperature": 0.85},
+                config=types.GenerateContentConfig(
+                    system_instruction=SYSTEM_PROMPT,
+                    temperature=0.85,
+                ),
             )
             if resp.text and resp.text.strip():
                 return resp.text.strip()
         except Exception:
             pass
-
     rng = random.Random()
     alive_mates = [m for m in state.squad if m.status != HealthStatus.DEAD]
     mate = rng.choice(alive_mates) if alive_mates else None
@@ -172,4 +172,3 @@ def generate_turn_narrative(state: GameState, res: TurnResult) -> str:
 
     stance_note = "足元が乱れて体勢を崩しており、次の瞬間が命取りになりかねない。" if p.off_balance else ""
     return f"{core_desc} {stance_note}\n\n{macro_desc}".strip()
-

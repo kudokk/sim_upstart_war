@@ -12,12 +12,12 @@ class RankSpec:
     daily_pay: int
 
 RANK_SPECS: list[RankSpec] = [
-    RankSpec(0, "二等徴募兵", 0, 0, {}, 0.8, 2),
-    RankSpec(1, "一等槍兵", 15, 10, {StatType.SPEAR: 2}, 1.2, 4),
-    RankSpec(2, "分隊長", 45, 25, {StatType.SPEAR: 3, StatType.TACTICS: 2}, 1.8, 8),
-    RankSpec(3, "小隊長", 95, 45, {StatType.TACTICS: 4, StatType.COMMAND: 3}, 2.8, 15),
-    RankSpec(4, "中隊長", 170, 65, {StatType.TACTICS: 6, StatType.COMMAND: 5}, 4.5, 30),
-    RankSpec(5, "大隊長", 280, 80, {StatType.TACTICS: 8, StatType.COMMAND: 7}, 7.0, 60),
+    RankSpec(0, "二等徴募兵", 0, 0, {}, 0.1, 2),
+    RankSpec(1, "一等槍兵", 15, 10, {StatType.SPEAR: 2}, 0.2, 4),
+    RankSpec(2, "分隊長", 45, 25, {StatType.SPEAR: 3, StatType.TACTICS: 2}, 0.4, 8),
+    RankSpec(3, "小隊長", 95, 45, {StatType.TACTICS: 4, StatType.COMMAND: 3}, 0.7, 15),
+    RankSpec(4, "中隊長", 170, 65, {StatType.TACTICS: 6, StatType.COMMAND: 5}, 1.1, 30),
+    RankSpec(5, "大隊長", 280, 80, {StatType.TACTICS: 8, StatType.COMMAND: 7}, 1.6, 60),
 ]
 
 @dataclass(frozen=True)
@@ -27,6 +27,7 @@ class BattleConfig:
     intermission_days: int = 3
     friction_band: int = 3
     stat_cap: int = 12
+    squad_size: int = 5
 
 BATTLE_CFG = BattleConfig()
 
@@ -35,25 +36,25 @@ INITIAL_PLAYER = {
     "age": 18,
     "rank": 0,
     "merit": 0,
-    "literacy": 15,
+    "literacy": 0,
     "stats": {
-        StatType.SPEAR.value: 1,
-        StatType.SHIELD.value: 1,
+        StatType.SPEAR.value: 0,
+        StatType.SHIELD.value: 0,
         StatType.ENDURANCE.value: 1,
-        StatType.OBSERVE.value: 1,
+        StatType.OBSERVE.value: 0,
         StatType.TACTICS.value: 0,
         StatType.COMMAND.value: 0,
     },
     "exp": {st.value: 0 for st in StatType},
     "status": HealthStatus.HEALTHY.value,
     "fatigue": 10,
-    "money_copper": 25,
+    "money_copper": 5,
     "equipment": {
         EquipSlot.MAIN_WEAPON.value: {"name": "支給の鉄穂槍", "wear": 10, "broken": False},
         EquipSlot.SHIELD.value: {"name": "鉄縁の木製大盾", "wear": 15, "broken": False},
         EquipSlot.ARMOR.value: {"name": "継ぎ接ぎの革胸当て", "wear": 12, "broken": False},
     },
-    "items": {"包帯": 2, "食糧(日分)": 3},
+    "items": {"包帯": 1, "食糧(日分)": 3},
 }
 
 INITIAL_CAMPAIGN = {

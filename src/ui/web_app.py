@@ -94,46 +94,45 @@ def render_sidebar(state: GameState) -> None:
     with st.sidebar:
         st.title("⚔ 成り上がり戦記")
         st.caption(f"{p.name}（{p.age}歳）｜ **{rank_name}**")
-
-        c1, c2 = st.columns(2)
-        c1.metric("武功", f"{p.merit}")
-        c2.metric("所持金", f"{p.money_copper} 銅貨")
-        c3, c4 = st.columns(2)
-        c3.metric("状態", f"{p.status.value}")
-        c4.metric("疲労度", f"{p.fatigue}/100")
-        st.caption(f"識字率: **{p.literacy}/100** ｜ {stance_label}")
-
         if next_req:
-            st.caption(f"次階級 **{next_req.name}**：武功 {p.merit}/{next_req.min_merit}・識字 {p.literacy}/{next_req.min_literacy}")
+                    st.caption(f"次階級 **{next_req.name}**：武功 {p.merit}/{next_req.min_merit}・識字 {p.literacy}/{next_req.min_literacy}")
+        st.caption(f"疲労度: {p.fatigue}/100 ｜ 状態: {p.status.value} ｜ {stance_label}")
 
         with st.expander("📊 能力値・経験値", expanded=True):
+            lines = []
             for st_type in StatType:
                 val = p.stats.get(st_type, 0)
                 exp = p.exp.get(st_type, 0)
-                st.write(f"- **{st_type.value}**: `{val}`（EXP {exp}/100）")
+                lines.append(f"- **{st_type.value}**: `{val}`（EXP {exp}/100）")
+            st.markdown("\n".join(lines))
 
         with st.expander("🛡 装備・所持品", expanded=True):
+            lines = []
             for slot, eq in p.equipment.items():
                 br = "【破損】" if eq.broken else f"損耗 {eq.wear}%"
-                st.write(f"- {slot.value}: **{eq.name}**（{br}）")
-            st.write(f"- 包帯: `{p.items.get('包帯', 0)}` ｜ 食糧: `{p.items.get('食糧(日分)', 0)}`日分")
+                lines.append(f"- {slot.value}: **{eq.name}**（{br}）")
+            lines.append(f"- 包帯: `{p.items.get('包帯', 0)}` ｜ 食糧: `{p.items.get('食糧(日分)', 0)}`日分")
+            st.markdown("\n".join(lines))
+            st.write(f"- 所持金: {p.money_copper} 銅貨")
 
         with st.expander("👥 分隊・戦友（直属5名）", expanded=True):
             alive_cnt = sum(1 for m in state.squad if m.status != HealthStatus.DEAD)
             st.caption(f"自軍分隊 稼働：**{alive_cnt}/{len(state.squad)}名**（＋主人公）")
+            lines = []
             for m in state.squad:
                 if m.status == HealthStatus.DEAD:
-                    st.write(f"- ~~{m.name}（{m.rank_title}）~~：**戦死**（{m.injury_detail}）")
+                    lines.append(f"- ~~{m.name}（{m.rank_title}）~~：**戦死**（{m.injury_detail}）")
                 else:
-                    st.write(
-                        f"- **{m.name}**（{m.rank_title}／練度{m.skill}）：{m.status.value}｜損耗{m.weapon_wear}%  \n"
-                        f"  <small>特性：{m.trait} ／ {m.quote}</small>",
-                        unsafe_allow_html=True,
-                    )
+                    lines.append(f"- **{m.name}**（{m.rank_title}／練度{m.skill}）：{m.status.value}｜損耗{m.weapon_wear}%  \n")
+                    lines.append(f"  - 特性：{m.trait}")
+                    lines.append(f"  - `{m.quote}`")
+            st.markdown("\n".join(lines))
 
         with st.expander("🎖 関係人物・上官", expanded=False):
+            lines = []
             for n in state.npcs:
-                st.write(f"- **{n.name}**（{n.title}）：信頼 `{n.trust}`")
+                lines.append(f"- **{n.name}**（{n.title}）：信頼 `{n.trust}`")
+            st.markdown("\n".join(lines))
 
         st.divider()
         col_s1, col_s2 = st.columns(2)
@@ -183,23 +182,22 @@ def render_battle_view(state: GameState) -> None:
         lines = [f"**⚔ 局地交戦（{sec.engagement_range}）**"]
         if sec.enemy_squad:
             lines.append(f"**【目の前の敵分隊・第{sec.enemy_wave}波（稼働 {alive_enemy_cnt}/{total_enemy_cnt}名）】**")
-            for idx, e in enumerate(sec.enemy_squad):
+            for e in sec.enemy_squad:
                 if e.status == HealthStatus.DEAD:
                     lines.append(f"・~~{e.label}（{e.weapon}）~~：撃破済（{e.injury_detail}）")
                 else:
-                    prefix = "▶ " if idx == 0 else "・"
                     lines.append(
-                        f"{prefix}**{e.label}**（{e.position}／{e.weapon}｜練度{e.skill}・{e.status.value}）：{e.next_move}"
+                        f"・**{e.label}**（`{e.position}／{e.weapon}`｜`練度{e.skill}・{e.status.value}`）：{e.next_move}"
                     )
         lines.append(f"**【自軍分隊・第2小隊第1分隊（主人公＋稼働 {len(alive_mates)}/{len(state.squad[:5])}名）】**")
         for m in alive_mates:
-            lines.append(f"・**{m.name}**（{m.position}｜練度{m.skill}・{m.status.value}）：{m.current_action}")
+            lines.append(f"・**{m.name}**（`{m.position}`｜`練度{m.skill}・{m.status.value}`）：{m.current_action}")
         st.markdown("  \n".join(lines))
 
     if state.active_order.order_type != OrderType.NONE:
         st.warning(f"**【上官命令：{state.active_order.issuer_name}】** {state.active_order.description}")
 
-    for idx, entry in enumerate(st.session_state.battle_logs[-6:]):
+    for entry in st.session_state.battle_logs[-6:]:
         with st.container(border=True):
             st.markdown(entry)
 
@@ -218,11 +216,7 @@ def render_battle_view(state: GameState) -> None:
 
     with col_act:
         with st.form("battle_action_form", clear_on_submit=True):
-            sample_mate = next((m.name for m in state.squad if m.status != HealthStatus.DEAD), "トマス")
-            action_text = st.text_input(
-                "次の行動を入力（協力する仲間の名前や、狙う敵兵・戦術を自由記述）",
-                placeholder=f"例：{sample_mate}と大盾を重ねて正面の徴募新兵の槍を受け止め、足元を払い突く",
-            )
+            action_text = st.text_area("次の行動を入力（自由記述）")
             submitted = st.form_submit_button("⚔ 行動を実行する", type="primary", use_container_width=True)
 
     if submitted:
@@ -341,25 +335,18 @@ def render_gameover_view(state: GameState) -> None:
         save_game(new_s, new_l)
         st.rerun()
 
+
+def _load_css() -> None:
+    css_path = Path(__file__).resolve().parent / "style.css"
+    if css_path.exists():
+        st.markdown(
+            f"<style>{css_path.read_text(encoding='utf-8')}</style>",
+            unsafe_allow_html=True,
+        )
+
 def main() -> None:
     st.set_page_config(page_title="成り上がり戦記", page_icon="⚔", layout="wide")
-    st.markdown(
-        """
-        <style>
-        .status-grid {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 6px 16px;
-            background-color: rgba(128, 128, 128, 0.12);
-            padding: 10px 14px;
-            border-radius: 6px;
-            margin-bottom: 10px;
-            font-size: 0.92rem;
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
+    _load_css()
     init_session()
     state: GameState = st.session_state.game_state
     render_sidebar(state)

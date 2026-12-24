@@ -38,22 +38,28 @@
     margin-top: .5rem;
 }
 
+[data-testid="stElementContainer"] + [data-testid="stLayoutWrapper"] ul {
+    display: flex;
+    flex-wrap: wrap;
+}
+
 /* Expander（判定ログなど）のヘッダー・内側余白縮小 */
 [data-testid="stExpander"] summary {
-    padding-top: 0.35rem;
-    padding-bottom: 0.35rem;
-    font-size: 0.86rem;
+    min-height: auto;
 }
 
 [data-testid="stExpanderDetails"] {
-    padding-top: 0.35rem;
-    padding-bottom: 0.45rem;
+    padding: 0.3rem 0.5rem;
 }
 
 /* サイドバー全体の余白圧縮 */
 [data-testid="stSidebar"] .block-container {
     padding-top: 0.6rem;
     padding-bottom: 0.6rem;
+}
+
+[data-testid="stSidebar"] h1 {
+    padding-top: 0;
 }
 
 [data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
@@ -66,11 +72,19 @@
 }
 
 /* サイドバー内のテキスト・リストのコンパクト化 */
+[data-testid="stSidebar"] ul {
+    margin-bottom: 0.5rem;
+}
 [data-testid="stSidebar"] p,
 [data-testid="stSidebar"] li {
     font-size: 0.8rem;
     line-height: 1.22;
     margin-bottom: 0.12rem;
+}
+
+[data-testid="stSidebar"] :is(dir, menu, ol, ul) ul {
+    list-style-type: none;
+    margin: 0;
 }
 
 /* 基本ステータス（武功・識字・状態・所持金）の2x2高密度ボックス */

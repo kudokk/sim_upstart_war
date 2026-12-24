@@ -18,6 +18,55 @@ SOLDIER_TRAITS = [
     "口は悪いが盾の扱いだけは上手い男",
 ]
 
+TRAIT_INITIAL_QUOTES: dict[str, list[str]] = {
+    "農民": [
+        "「畑の鍬より重てえや……だが、絶対に生きて村へ帰るぞ」",
+        "「足が震えるが、隣のあんたがいるなら踏ん張れる」",
+        "「合図をくれ、言われた通りに盾を押し出すからよ」",
+    ],
+    "鍛冶屋": [
+        "「ハンマーを振る腕には自信がある。正面の打ち合いなら任せろ」",
+        "「支給の盾は造りが甘いな……まあ、俺が力任せに支えてやるよ」",
+        "「鉄の匂いには慣れてるんだ、今さらビビるもんか」",
+    ],
+    "古参": [
+        "「新入り、首をすくめろ。矢は忘れた頃に飛んでくるぞ」",
+        "「生き残るコツは無理をしないことだ。俺の呼吸に合わせろ」",
+        "「……嫌な風だな。合図一つでいつでも引けるようにしておけ」",
+    ],
+    "猟師": [
+        "「風向きと敵の足音は俺が拾う。隙ができたらすぐに教えるぞ」",
+        "「獣も帝国兵も同じだ、焦って動いた方から先に獲られる」",
+        "「盾の隙間から狙うのは得意なんだ、合図を頼む」",
+    ],
+    "借金": [
+        "「ちくしょう、こんな所で死んだら借金もチャラにならねえや……」",
+        "「手柄を立てて銭を稼ぐしかねえんだ、俺にも一突きさせろよ」",
+        "「後ろから突き飛ばすなよ、ちゃんと前を見てるからな」",
+    ],
+    "家族": [
+        "「故郷で妹たちが待ってるんだ……ここを通すわけにはいかない」",
+        "「どんな命令でもやり遂げてみせる、隣は俺に任せてくれ」",
+        "「手が汗で滑るな……よし、深呼吸だ。いつでもいけるぞ」",
+    ],
+    "盾の扱い": [
+        "「槍は下手だが、盾で受け止めるのだけは誰にも負けねえよ」",
+        "「ビビるな、俺の大盾の陰に隠れてりゃ矢くらい防いでやる」",
+        "「ほら、盾の縁をぴたりと重ねろ。隙間を空けたら終わりだぞ」",
+    ],
+}
+
+POSITION_INITIAL_QUOTES: dict[str, list[str]] = {
+    "最前列": [
+        "「最前列かよ……だが俺が崩れたら後ろも終わりだ、踏ん張るぞ」",
+        "「敵の息遣いまで聞こえる距離だ、合図に合わせて盾をぶつけるぞ」",
+    ],
+    "第2列": [
+        "「前列の肩越しに槍を突き出す、隙ができたらすぐに穴を埋めるぞ」",
+        "「後ろの備えは俺に任せろ、前の連中を孤立させはしない」",
+    ],
+}
+
 SQUAD_POSITIONS = [
     ("最前列・右隣", "大盾を主人公の盾と重ね、正面の槍衾を支えている"),
     ("最前列・左隣", "低い姿勢で槍を構え、左翼側からの回り込みを警戒している"),
@@ -87,6 +136,33 @@ ENEMY_ELITE_ARCHETYPES = [
     ("帝国精鋭投槍兵", "投槍（ピルム）と短剣", "第2列・援護位置", 2),
 ]
 
+def _pick_initial_quote(
+    trait: str,
+    skill: int,
+    position: str,
+    r: random.Random,
+) -> str:
+    candidates: list[str] = []
+    for key, quotes in TRAIT_INITIAL_QUOTES.items():
+        if key in trait:
+            candidates.extend(quotes)
+            break
+    for pos_key, quotes in POSITION_INITIAL_QUOTES.items():
+        if pos_key in position:
+            candidates.extend(quotes)
+            break
+    if skill >= 2:
+        candidates.extend([
+            "「呼吸を整えろ、俺が合図を出すまで勝手に飛び出すなよ」",
+            "「敵の陣形が甘い……焦らず引きつけてから一気に押し返すぞ」",
+        ])
+    elif skill == 0:
+        candidates.extend([
+            "「……合図をくれ、隣は俺が必死で支えるから」",
+            "「喉がカラカラだ……おい、本当にこれで防げるんだよな？」",
+        ])
+    return r.choice(candidates) if candidates else "「……合図をくれ、隣は俺が支える」"
+
 
 def generate_squad(count: int = 5, rng: random.Random | None = None) -> list[SquadMember]:
     r = rng or random.Random()
@@ -96,18 +172,20 @@ def generate_squad(count: int = 5, rng: random.Random | None = None) -> list[Squ
         skill = r.choices([0, 1, 2], weights=[60, 30, 10], k=1)[0]
         rank_title = "上等槍兵" if skill >= 2 else ("一等槍兵" if skill == 1 else "二等槍兵")
         pos, act = SQUAD_POSITIONS[idx % len(SQUAD_POSITIONS)]
+        trait = r.choice(SOLDIER_TRAITS)
+        quote = _pick_initial_quote(trait, skill, pos, r)
         squad.append(
             SquadMember(
                 name=name,
                 status=HealthStatus.HEALTHY,
                 skill=skill,
                 rank_title=rank_title,
-                trait=r.choice(SOLDIER_TRAITS),
+                trait=trait,
                 weapon_wear=r.randint(8, 22),
                 injury_detail="なし",
                 position=pos,
                 current_action=act,
-                quote="「……合図をくれ、隣は俺が支える」",
+                quote=quote,
             )
         )
     return squad
@@ -125,7 +203,7 @@ def generate_enemy_squad(
     for idx in range(count):
         arch, weapon, pos, base_skill = pool[idx % len(pool)]
         skill = base_skill + (1 if wave >= 3 and idx == 0 else 0)
-        label = f"第{wave}波・{arch}{idx + 1}"
+        label = f"{arch}{idx + 1}"
         if "最前列" in pos or "前列" in pos:
             move = (
                 "震える手で盾を構え、必死に槍を突き出そうとしている"
@@ -161,8 +239,8 @@ def generate_battlefield(
     enemy_defense_mod = -campaign_index
     terrain_name, def_pen = r.choice(TERRAINS)
 
-    ally_init = r.randint(3200, 3800) + campaign_index * 800
-    enemy_init = r.randint(3500, 4200) + campaign_index * 900
+    ally_init = r.randint(5200, 5800) + campaign_index * 800
+    enemy_init = r.randint(6500, 7200) + campaign_index * 900
     left_men = r.randint(44, 52)
     right_men = r.randint(42, 50)
 

@@ -1,117 +1,165 @@
-from dataclasses import dataclass
+import re
 from typing import Literal
+
 from google.genai import types
 from pydantic import BaseModel, Field
 
 from ai.client import generate_with_fallback, get_gemini_client
-from core.config import RANK_SPECS
-from core.enums import EquipSlot, HealthStatus, StatType
-from core.models import GameState
+from core.enums import HealthStatus, StatType
+from core.models import GameState, SubActionPlan
 
-@dataclass(frozen=True)
-class ParsedAction:
-    stat_key: StatType
-    target_dc: int
-    tactic_bonus: int
-    reasoning: str
 
-class ActionAssessmentSchema(BaseModel):
-    stat_key: Literal["白兵", "指揮", "知略", "耐久"]
-    target_dc: int = Field(ge=20, le=30)
-    tactic_bonus: int = Field(ge=-3, le=3)
-    reasoning: str
+class SubActionSchema(BaseModel):
+    sub_action: str = Field(description="分割された1つの具体的な行動内容")
+    stat_name: Literal["槍術", "盾術", "耐久", "観察", "戦術", "指揮"] = Field(
+        description="この行動の判定に最も適した能力値"
+    )
+    tactic_tag: str = Field(
+        description="戦術の分類タグ（例: '槍衾突き', '盾壁防御', '側面牽制', '隊列再編', '観察索敵', '通常戦列維持'）"
+    )
+    tactic_bonus: int = Field(ge=-2, le=3, description="地形や状況・戦術の工夫による補正値（-2〜+3）")
+    partner_name: str = Field(default="", description="連携・指示の対象となる生存分隊員の名前（該当なしは空文字）")
+    rationale: str = Field(default="", description="その能力値や補正・連携を選んだ簡潔な理由")
+    unrealistic_penalty: int = Field(
+        default=0, ge=0, le=5, description="単身突撃や無謀な行動に対する目標DC追加ペナルティ（0〜5）"
+    )
+    target_enemy_label: str = Field(default="", description="狙いを定めた敵兵のラベル（該当なしは空文字）")
 
-def _clamp(val: int, min_v: int, max_v: int) -> int:
-    return max(min_v, min(max_v, val))
 
-def parse_player_action(state: GameState, raw_input: str) -> ParsedAction:
+class ActionPlanListSchema(BaseModel):
+    actions: list[SubActionSchema] = Field(min_length=1, max_length=3)
+
+
+_STAT_MAP: dict[str, StatType] = {st.value: st for st in StatType}
+
+
+def _map_stat_name(name: str) -> StatType:
+    return _STAT_MAP.get(name.strip(), StatType.SPEAR)
+
+
+def _build_parser_prompt(state: GameState, action_text: str) -> str:
+    sec = state.campaign.sector
+    alive_mates = [
+        f"{m.name}({m.position}/{m.trait}/{m.status.value})"
+        for m in state.squad
+        if m.status != HealthStatus.DEAD
+    ]
+    alive_enemies = [
+        f"{e.label}({e.position}/{e.weapon}/{e.status.value})"
+        for e in sec.enemy_squad
+        if e.status != HealthStatus.DEAD
+    ]
+    return (
+        "あなたはローファンタジー戦記TRPGの行動査定AIです。\n"
+        "プレイヤーの宣言行動を分析し、最大3つまでの連続・連携サブアクションに分解してJSONで出力してください。\n"
+        "単純な単一行動なら1要素のリストにしてください。\n\n"
+        f"【戦場状況】地形:{sec.terrain} / 天候:{sec.weather}\n"
+        f"【生存分隊員】{', '.join(alive_mates) or 'なし'}\n"
+        f"【目の前の敵】{', '.join(alive_enemies) or 'なし'}\n"
+        f"【プレイヤーの宣言】{action_text}"
+    )
+
+
+def parse_action_with_llm(state: GameState, action_text: str) -> list[SubActionPlan] | None:
     client = get_gemini_client()
     if client is None:
-        return parse_player_action_fallback(raw_input)
+        return None
 
-    p = state.player
-    c = state.campaign
-    sec = c.sector
-    rank_info = RANK_SPECS[p.rank]
-    alive_squad = [
-        f"{m.name}({m.rank_title})"
-        for m in state.squad
-        if m.status in (HealthStatus.HEALTHY, HealthStatus.LIGHT_INJURY)
-    ]
-
-    system_instruction = (
-        "あなたは中世ファンタジー戦場シミュレーションの冷徹な審判です。\n"
-        "プレイヤーの宣言行動を『現在の階級権限』と『地形・天候・左右翼の戦況』に基づき厳格に査定してください。\n"
-        "1. 階級権限を超えた命令（一兵卒や伍長が他小隊・中隊全体を動かそうとする行為）は実行不能とし、"
-        "tactic_bonus を -2〜-3、target_dc を 27以上に設定すること。\n"
-        "2. 現在の地形・天候・遮蔽物・味方分隊員との連携を活かした合理的な戦術であれば tactic_bonus を +1〜+3 とすること。"
+    prompt = _build_parser_prompt(state, action_text)
+    config = types.GenerateContentConfig(
+        response_mime_type="application/json",
+        response_schema=ActionPlanListSchema,
+        temperature=0.2,
     )
-
-    user_prompt = (
-        f"戦場: {c.name}（自軍優勢 {c.ally_gauge}%）  \n"
-        f"環境: 地形[{sec.terrain}] / 天候[{sec.weather}]  \n"
-        f"戦況: {sec.left_flank} / {sec.right_flank} / 正面敵[{sec.enemy_unit}]  \n"
-        f"階級: {rank_info.name}（所属分隊稼働: {', '.join(alive_squad) or 'なし'}）  \n"
-        f"状態: {p.status.value} / 疲労 {p.fatigue}/100  \n"
-        f"装備: 長槍({p.equipment[EquipSlot.MAIN_WEAPON].wear}%), "
-        f"盾({p.equipment[EquipSlot.SHIELD].wear}% / 破壊:{p.equipment[EquipSlot.SHIELD].broken})  \n"
-        f"宣言行動: 「{raw_input}」"
-    )
-
     try:
-        response = generate_with_fallback(
-            client=client,
-            contents=user_prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=system_instruction,
-                response_mime_type="application/json",
-                response_schema=ActionAssessmentSchema,
-                temperature=0.2,
-                thinking_config=types.ThinkingConfig(thinking_budget=0),
-            ),
+        resp = generate_with_fallback(client, contents=prompt, config=config)
+        if not resp.text:
+            return None
+        parsed = ActionPlanListSchema.model_validate_json(resp.text)
+        return [
+            SubActionPlan(
+                raw_text=item.sub_action,
+                stat_used=_map_stat_name(item.stat_name),
+                tactic_tag=item.tactic_tag or "通常戦列維持",
+                tactic_bonus=item.tactic_bonus,
+                squad_bonus=0,
+                partner_name=item.partner_name,
+                partner_note=item.rationale,
+                enemy_dc_mod=item.unrealistic_penalty,
+                enemy_note=item.target_enemy_label,
+            )
+            for item in parsed.actions
+        ]
+    except Exception:
+        return None
+
+
+def parse_action_fallback(state: GameState, action_text: str) -> list[SubActionPlan]:
+    chunks = [
+        c.strip()
+        for c in re.split(r"[、。]|してから|しつつ|して|つつ|ながら", action_text)
+        if c.strip()
+    ]
+    if not chunks:
+        chunks = [action_text.strip() or "戦列を維持して様子を窺う"]
+    chunks = chunks[:3]
+
+    alive_mates = [m for m in state.squad if m.status != HealthStatus.DEAD]
+    alive_enemies = [e for e in state.campaign.sector.enemy_squad if e.status != HealthStatus.DEAD]
+
+    plans: list[SubActionPlan] = []
+    for chunk in chunks:
+        stat = StatType.SPEAR
+        tag = "通常戦列維持"
+
+        if any(k in chunk for k in ["盾", "防ぐ", "受け止め", "守る", "かばう", "庇う"]):
+            stat = StatType.SHIELD
+            tag = "盾壁防御"
+        elif any(k in chunk for k in ["指示", "命じ", "合図", "鼓舞", "叫ぶ", "連携"]):
+            stat = StatType.COMMAND
+            tag = "隊列指揮"
+        elif any(k in chunk for k in ["陽動", "迂回", "罠", "隙", "挟み", "足元", "連携"]):
+            stat = StatType.TACTICS
+            tag = "戦術機動"
+        elif any(k in chunk for k in ["観察", "見極め", "探る", "様子", "警戒", "視認"]):
+            stat = StatType.OBSERVE
+            tag = "観察索敵"
+        elif any(k in chunk for k in ["耐える", "踏ん張", "撤退", "退く", "伏せる"]):
+            stat = StatType.ENDURANCE
+            tag = "持久防衛"
+        elif any(k in chunk for k in ["突く", "刺す", "斬る", "槍", "攻撃", "踏み込"]):
+            stat = StatType.SPEAR
+            tag = "槍衾突き"
+
+        tactical_keywords = ["密集", "遮蔽", "交代", "2列", "タイミング", "泥", "地形", "呼吸", "重ね"]
+        bonus = min(2, sum(1 for k in tactical_keywords if k in chunk))
+
+        unrealistic_pen = 0
+        if any(k in chunk for k in ["単身", "正面突破", "一人で", "無謀"]):
+            unrealistic_pen = 3
+            bonus = max(-2, bonus - 1)
+
+        partner = next((m.name for m in alive_mates if m.name in chunk), "")
+        target_enemy = next((e.label for e in alive_enemies if e.label in chunk), "")
+
+        plans.append(
+            SubActionPlan(
+                raw_text=chunk,
+                stat_used=stat,
+                tactic_tag=tag,
+                tactic_bonus=bonus,
+                squad_bonus=0,
+                partner_name=partner,
+                partner_note=f"ローカル査定:{stat.value}",
+                enemy_dc_mod=unrealistic_pen,
+                enemy_note=target_enemy,
+            )
         )
-        assessed = ActionAssessmentSchema.model_validate_json(response.text)
-        safe_dc = _clamp(assessed.target_dc, 20, 30)
-        safe_bonus = _clamp(assessed.tactic_bonus, -3, 3)
-        stat_enum = StatType(assessed.stat_key)
+    return plans
 
-        return ParsedAction(
-            stat_key=stat_enum,
-            target_dc=safe_dc,
-            tactic_bonus=safe_bonus,
-            reasoning=f"[AI査定] {assessed.reasoning}（{stat_enum.value} / DC:{safe_dc} / 補正:{safe_bonus:+d}）",
-        )
-    except Exception as e:
-        fb = parse_player_action_fallback(raw_input)
-        return ParsedAction(
-            stat_key=fb.stat_key,
-            target_dc=fb.target_dc,
-            tactic_bonus=fb.tactic_bonus,
-            reasoning=f"{fb.reasoning}（※API通信エラーのためローカル査定を使用: {e}）",
-        )
 
-def parse_player_action_fallback(raw_input: str) -> ParsedAction:
-    text = raw_input.strip()
-    stat = StatType.COMMAND
-    dc = 24
-
-    if any(k in text for k in ["突く", "斬る", "一騎打ち", "白兵", "槍"]):
-        stat = StatType.MELEE
-    elif any(k in text for k in ["陽動", "罠", "火", "迂回", "分散", "誘い"]):
-        stat = StatType.TACTICS
-    elif any(k in text for k in ["耐える", "撤退", "退く", "伏せる"]):
-        stat = StatType.ENDURANCE
-
-    tactical_keywords = ["密集", "遮蔽", "残骸", "交代", "2列", "3列", "殿", "タイミング", "泥", "地形"]
-    bonus = min(2, sum(1 for k in tactical_keywords if k in text))
-
-    if any(k in text for k in ["単身", "正面突破", "他小隊", "中隊全体"]):
-        dc = 27
-        bonus -= 1
-
-    return ParsedAction(
-        stat_key=stat,
-        target_dc=dc,
-        tactic_bonus=bonus,
-        reasoning=f"[ローカル査定] {stat.value}判定 (DC:{dc} / 補正:{bonus:+d})",
-    )
+def parse_player_action(state: GameState, action_text: str) -> list[SubActionPlan]:
+    plans = parse_action_with_llm(state, action_text)
+    if not plans:
+        plans = parse_action_fallback(state, action_text)
+    return plans

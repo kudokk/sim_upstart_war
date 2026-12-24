@@ -3,7 +3,7 @@ from enum import Enum
 class StatType(str, Enum):
     SPEAR = "槍術"
     SHIELD = "盾術"
-    ENDURANCE = "持久力"
+    ENDURANCE = "耐久"
     OBSERVE = "観察"
     TACTICS = "戦術"
     COMMAND = "指揮"

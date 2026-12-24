@@ -2,45 +2,54 @@ import os
 import time
 from typing import Any
 from google import genai
+from google.genai import types
 
-PRIMARY_MODEL = "gemini-4-hydrogen"
+PRIMARY_MODEL = "gemini-3.5-flash-lite"
 FALLBACK_MODELS = [
     "gemini-3.8-flash",
-    "gemini-3.5-flash-lite",
+    "gemini-4-hydrogen",
 ]
+
 
 def get_gemini_client() -> genai.Client | None:
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         return None
     try:
-        return genai.Client(api_key=api_key)
+        return genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=20000),
+        )
     except Exception:
         return None
 
+
 def generate_with_fallback(
     client: genai.Client,
-    contents: str,
-    config: Any,
+    contents: Any,
+    config: Any = None,
+    primary_model: str = PRIMARY_MODEL,
 ) -> Any:
-    models_to_try = [PRIMARY_MODEL, *FALLBACK_MODELS]
-    last_error: Exception | None = None
+    models_to_try = [primary_model] + [m for m in FALLBACK_MODELS if m != primary_model]
+    last_err: Exception | None = None
 
     for model_name in models_to_try:
-        try:
-            return client.models.generate_content(
-                model=model_name,
-                contents=contents,
-                config=config,
-            )
-        except Exception as e:
-            last_error = e
-            err_str = str(e)
-            if any(k in err_str for k in ["503", "429", "404", "UNAVAILABLE", "NOT_FOUND", "RESOURCE_EXHAUSTED"]):
-                time.sleep(0.3)
-                continue
-            raise
+        for attempt in range(2):
+            try:
+                return client.models.generate_content(
+                    model=model_name,
+                    contents=contents,
+                    config=config,
+                )
+            except Exception as exc:
+                last_err = exc
+                err_str = str(exc)
+                is_transient = any(code in err_str for code in ["503", "429", "UNAVAILABLE", "RESOURCE_EXHAUSTED"])
+                if is_transient and attempt == 0:
+                    time.sleep(1.0)
+                    continue
+                break
 
-    if last_error is not None:
-        raise last_error
-    raise RuntimeError("AIモデルの呼び出しに失敗しました。")
+    if last_err:
+        raise last_err
+    raise RuntimeError("No Gemini models succeeded")

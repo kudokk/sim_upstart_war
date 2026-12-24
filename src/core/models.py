@@ -69,6 +69,12 @@ class ActiveOrder:
     description: str = ""
     dc_penalty: int = 0
 
+    def reset(self) -> None:
+        self.order_type = OrderType.NONE
+        self.issuer_name = ""
+        self.description = ""
+        self.dc_penalty = 0
+
 @dataclass
 class Player:
     name: str

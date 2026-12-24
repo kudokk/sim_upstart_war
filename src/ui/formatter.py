@@ -36,9 +36,11 @@ def format_event(ev: DomainEvent) -> str:
         case "SQUAD_MEMBER_KILLED":
             return f"【分隊戦死】隊員 **{p['name']}** が{p['part']}に致命傷を負い、戦死した……。"
         case "ENEMY_KILLED":
-            return f"【敵兵撃破】『{p['name']}（{p['weapon']}）』の{p['part']}を突き通し、確実に仕留めた！"
+            killer = p.get("killer", "主人公")
+            return f"【敵兵撃破】{killer}が『{p['name']}（{p['weapon']}）』の{p['part']}を突き通し、確実に仕留めた！"
         case "ENEMY_INJURED":
-            return f"【敵兵負傷】『{p['name']}』の{p['part']}に一撃を入れ、『{p['status']}』を負わせた！"
+            killer = p.get("killer", "主人公")
+            return f"【敵兵負傷】{killer}が『{p['name']}』の{p['part']}に一撃を入れ、『{p['status']}』を負わせた！"
         case "ENEMY_WAVE_SHIFT":
             return f"【敵陣形変化】{p['note']}"
         case "COMRADE_ASSIST":

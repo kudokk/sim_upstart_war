@@ -9,12 +9,16 @@ INJURY_PARTS = ["左肩", "右前腕", "太腿", "脇腹", "額", "左膝"]
 def grant_exp(player: Player, stat: StatType, amount: int, events: list[DomainEvent]) -> None:
     if amount <= 0:
         return
+    cur_stat = player.stats.get(stat, 0)
+    if cur_stat >= BATTLE_CFG.stat_cap:
+        return
+
     cur = player.exp.get(stat, 0) + amount
-    while cur >= 100:
+    while cur >= 100 and player.stats.get(stat, 0) < BATTLE_CFG.stat_cap:
         cur -= 100
         player.stats[stat] = player.stats.get(stat, 0) + 1
         events.append(DomainEvent("STAT_LEVEL_UP", {"stat": stat.value, "value": player.stats[stat]}))
-    player.exp[stat] = cur
+    player.exp[stat] = 0 if player.stats.get(stat, 0) >= BATTLE_CFG.stat_cap else cur
 
 def apply_equipment_wear(
     player: Player,
@@ -60,6 +64,7 @@ def apply_enemy_casualties(
     enemy_squad: list[EnemySoldier],
     hits: int,
     events: list[DomainEvent],
+    killer_name: str = "主人公",
 ) -> None:
     alive = [e for e in enemy_squad if e.status != HealthStatus.DEAD]
     if not alive or hits <= 0:
@@ -77,7 +82,7 @@ def apply_enemy_casualties(
             events.append(
                 DomainEvent(
                     "ENEMY_KILLED",
-                    {"name": target.label, "weapon": target.weapon, "part": part},
+                    {"name": target.label, "weapon": target.weapon, "part": part, "killer": killer_name},
                 )
             )
         elif target.status == HealthStatus.LIGHT_INJURY:
@@ -86,7 +91,7 @@ def apply_enemy_casualties(
             events.append(
                 DomainEvent(
                     "ENEMY_INJURED",
-                    {"name": target.label, "status": target.status.value, "part": part},
+                    {"name": target.label, "status": target.status.value, "part": part, "killer": killer_name},
                 )
             )
         else:
@@ -95,7 +100,7 @@ def apply_enemy_casualties(
             events.append(
                 DomainEvent(
                     "ENEMY_INJURED",
-                    {"name": target.label, "status": target.status.value, "part": part},
+                    {"name": target.label, "status": target.status.value, "part": part, "killer": killer_name},
                 )
             )
 
@@ -264,6 +269,7 @@ def step_battle_turn(
 
     plans = split_and_assess_actions(state, action_text)
     sub_rolls: list[RollBreakdown] = []
+    turn_tags: list[str] = []
 
     for idx, plan in enumerate(plans):
         order_pen = active_order.dc_penalty if idx == 0 else 0
@@ -278,9 +284,21 @@ def step_battle_turn(
                 )
             )
         if plan.tactic_tag != "通常戦列維持":
-            c.used_tactics.append(plan.tactic_tag)
-            if len(c.used_tactics) > 6:
-                c.used_tactics.pop(0)
+            turn_tags.append(plan.tactic_tag)
+
+    for tag in set(turn_tags):
+        c.used_tactics.append(tag)
+        if len(c.used_tactics) > 6:
+            c.used_tactics.pop(0)
+
+    killer_name = p.name
+    for plan, rb in reversed(list(zip(plans, sub_rolls))):
+        if rb.success and plan.stat_used in (StatType.SPEAR, StatType.TACTICS, StatType.COMMAND):
+            if plan.partner_name and plan.stat_used in (StatType.COMMAND, StatType.TACTICS):
+                killer_name = f"指示を受けた{plan.partner_name}ら"
+            else:
+                killer_name = p.name
+            break
 
     success_count = sum(1 for r in sub_rolls if r.success)
     friction_count = sum(1 for r in sub_rolls if r.friction)
@@ -301,7 +319,7 @@ def step_battle_turn(
         p.fatigue = min(100, p.fatigue + rng.randint(5, 8))
         apply_equipment_wear(p, EquipSlot.MAIN_WEAPON, rng.randint(4, 8), events)
         apply_equipment_wear(p, EquipSlot.SHIELD, rng.randint(5, 10), events)
-        apply_enemy_casualties(rng, c.sector.enemy_squad, 2, events)
+        apply_enemy_casualties(rng, c.sector.enemy_squad, 2, events, killer_name=killer_name)
 
     elif success_count > 0:
         outcome = OutcomeType.SUCCESS_WITH_FRICTION
@@ -311,7 +329,7 @@ def step_battle_turn(
         p.fatigue = min(100, p.fatigue + rng.randint(7, 11))
         apply_equipment_wear(p, EquipSlot.MAIN_WEAPON, rng.randint(8, 14), events)
         apply_equipment_wear(p, EquipSlot.SHIELD, rng.randint(10, 18), events)
-        apply_enemy_casualties(rng, c.sector.enemy_squad, 1, events)
+        apply_enemy_casualties(rng, c.sector.enemy_squad, 1, events, killer_name=killer_name)
         if rng.d100() <= 45:
             apply_squad_casualties(rng, state.squad, 1, events)
 
@@ -366,10 +384,10 @@ def step_battle_turn(
     total_delta = round(local_impact + macro_delta, 1)
     c.ally_gauge = max(0.0, min(100.0, round(c.ally_gauge + total_delta, 1)))
 
-    wave_notes = update_battlefield_sector(c.sector, c.ally_gauge, macro_code, c.campaign_index)
+    wave_notes = update_battlefield_sector(c.sector, c.ally_gauge, macro_code, c.campaign_index, rng=rng._rng)
     for note in wave_notes:
         events.append(DomainEvent("ENEMY_WAVE_SHIFT", {"note": note}))
-    update_squad_quotes_and_wear(state.squad, c.ally_gauge, c.morale)
+    update_squad_quotes_and_wear(state.squad, c.ally_gauge, c.morale, rng=rng._rng)
 
     is_nightfall = (
         c.turn % BATTLE_CFG.turns_per_day == 0
