@@ -2,7 +2,7 @@ from core.config import BATTLE_CFG, RANK_SPECS, get_next_rank_requirement
 from core.dice import DiceRoller, evaluate_sub_action, split_and_assess_actions
 from core.enums import EquipSlot, GamePhase, HealthStatus, NpcRole, OrderType, OutcomeType, StatType
 from core.generator import generate_enemy_squad, generate_squad, update_battlefield_sector, update_squad_quotes_and_wear
-from core.models import DomainEvent, EnemySoldier, GameState, Player, RollBreakdown, SquadMember, TurnResult
+from core.models import DomainEvent, EnemySoldier, GameState, Player, RollBreakdown, SquadMember, SubActionPlan, TurnResult
 
 INJURY_PARTS = ["左肩", "右前腕", "太腿", "脇腹", "額", "左膝"]
 
@@ -252,6 +252,58 @@ def check_and_apply_promotion(state: GameState, events: list[DomainEvent]) -> No
         p.rank = req.rank
         events.append(DomainEvent("PROMOTED", {"rank_name": req.name}))
 
+def _rebalance_frontline_formations(state: GameState, events: list[DomainEvent]) -> None:
+    """最前列に空白（戦死・重傷離脱）ができた場合、第2列の兵が自動で前進して穴を埋める"""
+    sec = state.campaign.sector
+
+    def _is_second_row(pos: str) -> bool:
+        return any(k in pos for k in ["第2列", "後", "二列", "支援", "監督"])
+
+    # --- 1. 自軍分隊の繰り上がり（主人公は常に「最前列・正面」を保持） ---
+    alive_mates = [m for m in state.squad[:5] if m.status != HealthStatus.DEAD]
+    # 自軍最前列の必要スロット（「左隣」と「右隣」）
+    needed_ally_slots = ["最前列・左隣", "最前列・右隣"]
+    filled_ally_slots: set[str] = set()
+
+    for m in alive_mates:
+        if not _is_second_row(m.position):
+            if "左" in m.position:
+                filled_ally_slots.add("最前列・左隣")
+            elif "右" in m.position:
+                filled_ally_slots.add("最前列・右隣")
+
+    missing_ally_slots = [s for s in needed_ally_slots if s not in filled_ally_slots]
+    if missing_ally_slots:
+        # 第2列の兵から健康な者を優先して繰り上げ
+        candidates = [m for m in alive_mates if _is_second_row(m.position)]
+        candidates.sort(key=lambda x: (x.status != HealthStatus.HEALTHY, -x.skill))
+        for slot, m in zip(missing_ally_slots, candidates):
+            m.position = slot
+            events.append(DomainEvent("ALLY_STEPPED_UP", {"name": m.name, "position": slot}))
+
+    # --- 2. 敵分隊の繰り上がり（最前列の「左・正面・右」の3枠を埋める） ---
+    alive_enemies = [e for e in sec.enemy_squad if e.status != HealthStatus.DEAD]
+    needed_enemy_slots = ["正面最前列", "前列・左寄り", "前列・右寄り"]
+    filled_enemy_slots: set[str] = set()
+
+    for e in alive_enemies:
+        if not _is_second_row(e.position):
+            if "左" in e.position:
+                filled_enemy_slots.add("前列・左寄り")
+            elif "右" in e.position:
+                filled_enemy_slots.add("前列・右寄り")
+            else:
+                filled_enemy_slots.add("正面最前列")
+
+    missing_enemy_slots = [s for s in needed_enemy_slots if s not in filled_enemy_slots]
+    if missing_enemy_slots:
+        enemy_candidates = [e for e in alive_enemies if _is_second_row(e.position)]
+        enemy_candidates.sort(key=lambda x: (x.status != HealthStatus.HEALTHY, x.skill))
+        for slot, e in zip(missing_enemy_slots, enemy_candidates):
+            e.position = slot
+            events.append(DomainEvent("ENEMY_STEPPED_UP", {"label": e.label, "position": slot}))
+
+
 def step_battle_turn(
     state: GameState,
     action_text: str,
@@ -270,11 +322,57 @@ def step_battle_turn(
     plans = split_and_assess_actions(state, action_text)
     sub_rolls: list[RollBreakdown] = []
     turn_tags: list[str] = []
+    combo_bonus = 0  # 前段サブアクション成功時の流れボーナス（+2）
 
     for idx, plan in enumerate(plans):
         order_pen = active_order.dc_penalty if idx == 0 else 0
-        rb = evaluate_sub_action(rng, state, plan, order_pen)
+        effective_plan = SubActionPlan(
+            raw_text=plan.raw_text,
+            stat_used=plan.stat_used,
+            tactic_tag=plan.tactic_tag,
+            tactic_bonus=plan.tactic_bonus + combo_bonus,
+            squad_bonus=plan.squad_bonus,
+            partner_name=plan.partner_name,
+            partner_note=(
+                f"{plan.partner_note} / 前段成功の流れ(+{combo_bonus})"
+                if combo_bonus > 0 and plan.partner_note
+                else (f"前段成功の流れ(+{combo_bonus})" if combo_bonus > 0 else plan.partner_note)
+            ),
+            enemy_dc_mod=plan.enemy_dc_mod,
+            enemy_note=plan.enemy_note,
+        )
+
+        rb = evaluate_sub_action(rng, state, effective_plan, order_pen)
         sub_rolls.append(rb)
+
+        if rb.success:
+            combo_bonus = 2
+
+            # 戦死した仲間の武具・物資回収ギミック
+            is_scavenge = (
+                plan.tactic_tag == "装備回収"
+                or any(k in plan.raw_text for k in ["拾う", "回収", "盾を拾", "槍を拾", "遺品"])
+            )
+            has_dead_mate = any(m.status == HealthStatus.DEAD for m in state.squad)
+            if is_scavenge and has_dead_mate:
+                reclaimed = False
+                for slot, eq in p.equipment.items():
+                    if eq.broken or eq.wear >= 60:
+                        eq.broken = False
+                        eq.wear = 45
+                        events.append(
+                            DomainEvent(
+                                "EQUIPMENT_RECLAIMED",
+                                {"slot": slot.value, "name": eq.name},
+                            )
+                        )
+                        reclaimed = True
+                        break
+                if not reclaimed:
+                    p.items["包帯"] = p.items.get("包帯", 0) + 1
+                    events.append(DomainEvent("SUPPLY_RECLAIMED", {"item": "包帯"}))
+        else:
+            combo_bonus = 0
 
         if rb.anti_tactic_pen > 0:
             events.append(
@@ -309,7 +407,7 @@ def step_battle_turn(
     local_impact = 0.0
 
     for rb in sub_rolls:
-        grant_exp(p, rb.stat_used, 5 if rb.success else 2, events)
+        grant_exp(p, rb.stat_used, 6 if rb.success else 3, events)
 
     if success_count == total_subs and friction_count == 0:
         outcome = OutcomeType.CRITICAL_SUCCESS
@@ -388,6 +486,7 @@ def step_battle_turn(
     for note in wave_notes:
         events.append(DomainEvent("ENEMY_WAVE_SHIFT", {"note": note}))
     update_squad_quotes_and_wear(state.squad, c.ally_gauge, c.morale, rng=rng._rng)
+    _rebalance_frontline_formations(state, events)
 
     is_nightfall = (
         c.turn % BATTLE_CFG.turns_per_day == 0

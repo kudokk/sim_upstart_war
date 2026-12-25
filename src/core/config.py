@@ -23,7 +23,7 @@ RANK_SPECS: list[RankSpec] = [
 @dataclass(frozen=True)
 class BattleConfig:
     base_dc: int = 12
-    turns_per_day: int = 6
+    turns_per_day: int = 12
     intermission_days: int = 3
     friction_band: int = 3
     stat_cap: int = 12

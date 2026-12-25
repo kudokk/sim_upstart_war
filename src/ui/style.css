@@ -38,11 +38,6 @@
     margin-top: .5rem;
 }
 
-[data-testid="stElementContainer"] + [data-testid="stLayoutWrapper"] ul {
-    display: flex;
-    flex-wrap: wrap;
-}
-
 /* Expander（判定ログなど）のヘッダー・内側余白縮小 */
 [data-testid="stExpander"] summary {
     min-height: auto;
@@ -75,6 +70,12 @@
 [data-testid="stSidebar"] ul {
     margin-bottom: 0.5rem;
 }
+
+[data-testid="stSidebar"] [data-testid="stElementContainer"] + [data-testid="stLayoutWrapper"] ul {
+    display: flex;
+    flex-wrap: wrap;
+}
+
 [data-testid="stSidebar"] p,
 [data-testid="stSidebar"] li {
     font-size: 0.8rem;

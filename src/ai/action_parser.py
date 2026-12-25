@@ -15,15 +15,20 @@ class SubActionSchema(BaseModel):
         description="この行動の判定に最も適した能力値"
     )
     tactic_tag: str = Field(
-        description="戦術の分類タグ（例: '槍衾突き', '盾壁防御', '側面牽制', '隊列再編', '観察索敵', '通常戦列維持'）"
+        description="戦術分類タグ（例: '槍衾突き', '盾壁防御', '側面牽制', '隊列再編', '観察索敵', '装備回収'）"
     )
-    tactic_bonus: int = Field(ge=-2, le=3, description="地形や状況・戦術の工夫による補正値（-2〜+3）")
+    tactic_bonus: int = Field(
+        ge=-2,
+        le=5,
+        description="地形・天候・敵の隙・遺品活用などプレイヤーの工夫による補正値（-2〜+5。具体的な工夫には積極的に+2〜+5を与える）",
+    )
     partner_name: str = Field(default="", description="連携・指示の対象となる生存分隊員の名前（該当なしは空文字）")
-    rationale: str = Field(default="", description="その能力値や補正・連携を選んだ簡潔な理由")
+    rationale: str = Field(default="", description="能力値や工夫補正・連携を選んだ簡潔な理由")
     unrealistic_penalty: int = Field(
-        default=0, ge=0, le=5, description="単身突撃や無謀な行動に対する目標DC追加ペナルティ（0〜5）"
+        default=0, ge=0, le=5, description="完全な単身突撃など物理的に無謀な行動へのDC追加（0〜5。戦術的な工夫は0にする）"
     )
     target_enemy_label: str = Field(default="", description="狙いを定めた敵兵のラベル（該当なしは空文字）")
+
 
 
 class ActionPlanListSchema(BaseModel):
@@ -57,6 +62,9 @@ def _build_parser_prompt(state: GameState, action_text: str) -> str:
         f"【生存分隊員】{', '.join(alive_mates) or 'なし'}\n"
         f"【目の前の敵】{', '.join(alive_enemies) or 'なし'}\n"
         f"【プレイヤーの宣言】{action_text}"
+        "【査定基準（重要）】\n"
+            "- 地形や天候（泥濘・霧・雨）の利用、敵の武器や負傷の隙を突く動き、戦死した仲間の武具を拾う等の合理的な工夫には、無茶扱い（unrealistic_penalty）せず、積極的に tactic_bonus (+2〜+5) を与えること。\n"
+            "- 生存分隊員の名前を指定して役割分担や援護を頼んでいる場合は、必ず partner_name にその名前を入れること。\n"
     )
 
 
@@ -112,6 +120,9 @@ def parse_action_fallback(state: GameState, action_text: str) -> list[SubActionP
         stat = StatType.SPEAR
         tag = "通常戦列維持"
 
+        if any(k in chunk for k in ["拾う", "回収", "奪う", "予備", "遺品"]):
+            stat = StatType.OBSERVE
+            tag = "装備回収"
         if any(k in chunk for k in ["盾", "防ぐ", "受け止め", "守る", "かばう", "庇う"]):
             stat = StatType.SHIELD
             tag = "盾壁防御"
@@ -131,8 +142,11 @@ def parse_action_fallback(state: GameState, action_text: str) -> list[SubActionP
             stat = StatType.SPEAR
             tag = "槍衾突き"
 
-        tactical_keywords = ["密集", "遮蔽", "交代", "2列", "タイミング", "泥", "地形", "呼吸", "重ね"]
-        bonus = min(2, sum(1 for k in tactical_keywords if k in chunk))
+        tactical_keywords = [
+            "密集", "遮蔽", "交代", "2列", "タイミング", "泥", "地形", "霧", "雨",
+            "呼吸", "重ね", "足元", "隙", "懐", "フェイント", "牽制", "拾う", "回収",
+        ]
+        bonus = min(5, sum(1 for k in tactical_keywords if k in chunk))
 
         unrealistic_pen = 0
         if any(k in chunk for k in ["単身", "正面突破", "一人で", "無謀"]):

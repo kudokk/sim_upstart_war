@@ -107,6 +107,14 @@ def format_event(ev: DomainEvent) -> str:
             return f"【夜間補充】後方の予備隊から新たに {p['count']} 名の補充兵が分隊へ合流した。"
         case "NIGHT_ENEMY_REINFORCED":
             return f"【敵軍再編】対岸の帝国軍陣地にも松明の列が近づき、敵前衛に {p['count']} 名の補充兵が送り込まれたようだ。"
+        case "EQUIPMENT_RECLAIMED":
+            return f"【戦場回収】倒れた戦友の遺品から使える{p['slot']}を拾い上げ、装備を立て直した（{p['name']}・損耗45%）！"
+        case "SUPPLY_RECLAIMED":
+            return f"【戦場回収】倒れた戦友の腰袋から予備の『{p['item']}』を回収した！"
+        case "ALLY_STEPPED_UP":
+            return f"【戦列補充】前衛の穴を埋めるため、第2列の{p['name']}が「{p['position']}」へ一歩踏み出した！"
+        case "ENEMY_STEPPED_UP":
+            return f"【敵陣再編】倒れた前衛を踏み越え、敵の{p['label']}が「{p['position']}」へ前進して盾を構えた！"
         case _:
             return f"【記録】{ev.code}: {p}"
 

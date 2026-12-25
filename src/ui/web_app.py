@@ -1,5 +1,6 @@
 from pathlib import Path
 import sys
+import unicodedata
 
 SRC_DIR = Path(__file__).resolve().parents[1]
 if str(SRC_DIR) not in sys.path:
@@ -146,6 +147,66 @@ def render_sidebar(state: GameState) -> None:
             save_game(new_s, new_l)
             st.rerun()
 
+
+def _pad_visual(text: str, width: int) -> str:
+    """全角(2幅)・半角(1幅)を考慮して指定幅で切り詰め＆スペース埋めを行う"""
+    cur = 0
+    out: list[str] = []
+    for ch in text:
+        w = 2 if unicodedata.east_asian_width(ch) in ("F", "W", "A") else 1
+        if cur + w > width:
+            break
+        out.append(ch)
+        cur += w
+    return "".join(out) + (" " * (width - cur))
+
+
+def build_tactical_aa(state: GameState) -> str:
+    sec = state.campaign.sector
+    p = state.player
+
+    def get_lane(pos_str: str) -> str:
+        # 1. 第2列・後衛の判定を最優先にする（「右斜め後ろ」などが前衛に行かないようにする）
+        if any(k in pos_str for k in ["第2列", "後", "二列", "支援", "監督"]):
+            return "B"
+        if any(k in pos_str for k in ["左", "西"]):
+            return "L"
+        if any(k in pos_str for k in ["右", "東"]):
+            return "R"
+        return "C"
+
+    # 敵分隊の配置（生存者のみ）
+    e_lanes: dict[str, list[str]] = {"L": [], "C": [], "R": [], "B": []}
+    for e in sec.enemy_squad:
+        if e.status != HealthStatus.DEAD:
+            inj = "(傷)" if e.status != HealthStatus.HEALTHY else ""
+            e_lanes[get_lane(e.position)].append(f"{e.label}{inj}")
+
+    # 自軍分隊の配置（主人公＋生存分隊員）
+    a_lanes: dict[str, list[str]] = {"L": [], "C": [], "R": [], "B": []}
+    p_inj = "(重)" if p.status == HealthStatus.HEAVY_INJURY else ("(軽)" if p.status == HealthStatus.LIGHT_INJURY else "")
+    a_lanes["C"].append(f"★{p.name}{p_inj}")
+    for m in state.squad[:5]:
+        if m.status != HealthStatus.DEAD:
+            inj = "(重)" if m.status == HealthStatus.HEAVY_INJURY else ("(軽)" if m.status == HealthStatus.LIGHT_INJURY else "")
+            a_lanes[get_lane(m.position)].append(f"{m.name}{inj}")
+
+    def fmt_cell(items: list[str], width: int) -> str:
+        raw = " / ".join(items) if items else "（空白）"
+        return _pad_visual(raw, width)
+
+    aa_lines = [
+        f"================== 戦場陣形図（{sec.engagement_range}） ==================",
+        f"【敵・第2列】 {fmt_cell(e_lanes['B'], 64)}",
+        f"【敵・最前列】 [左] {fmt_cell(e_lanes['L'], 16)} | [正面] {fmt_cell(e_lanes['C'], 18)} | [右] {fmt_cell(e_lanes['R'], 16)}",
+        "  -------------------------- ⚔ 交戦ライン ⚔ --------------------------",
+        f"【味方最前列】 [左] {fmt_cell(a_lanes['L'], 16)} | [正面] {fmt_cell(a_lanes['C'], 18)} | [右] {fmt_cell(a_lanes['R'], 16)}",
+        f"【味方第2列】 {fmt_cell(a_lanes['B'], 64)}",
+        "========================================================================",
+    ]
+    return "\n".join(aa_lines)
+
+
 def render_battle_view(state: GameState) -> None:
     c = state.campaign
     sec = c.sector
@@ -179,7 +240,11 @@ def render_battle_view(state: GameState) -> None:
         total_enemy_cnt = len(sec.enemy_squad)
         alive_mates = [m for m in state.squad[:5] if m.status != HealthStatus.DEAD]
 
-        lines = [f"**⚔ 局地交戦（{sec.engagement_range}）**"]
+        # 1. AAで位置関係を視覚表示
+        st.code(build_tactical_aa(state), language="text")
+
+        # 2. 各兵士の武器・練度・行動予告の詳細リスト
+        lines = []
         if sec.enemy_squad:
             lines.append(f"**【目の前の敵分隊・第{sec.enemy_wave}波（稼働 {alive_enemy_cnt}/{total_enemy_cnt}名）】**")
             for e in sec.enemy_squad:
@@ -187,11 +252,11 @@ def render_battle_view(state: GameState) -> None:
                     lines.append(f"・~~{e.label}（{e.weapon}）~~：撃破済（{e.injury_detail}）")
                 else:
                     lines.append(
-                        f"・**{e.label}**（`{e.position}／{e.weapon}`｜`練度{e.skill}・{e.status.value}`）：{e.next_move}"
+                        f"・**{e.label}**（`{e.weapon}`｜`練度{e.skill}・{e.status.value}`）：{e.next_move}"
                     )
         lines.append(f"**【自軍分隊・第2小隊第1分隊（主人公＋稼働 {len(alive_mates)}/{len(state.squad[:5])}名）】**")
         for m in alive_mates:
-            lines.append(f"・**{m.name}**（`{m.position}`｜`練度{m.skill}・{m.status.value}`）：{m.current_action}")
+            lines.append(f"・**{m.name}**（`練度{m.skill}・{m.status.value}`）：{m.current_action}")
         st.markdown("  \n".join(lines))
 
     if state.active_order.order_type != OrderType.NONE:
