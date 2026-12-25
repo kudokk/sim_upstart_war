@@ -7,7 +7,7 @@ if str(SRC_DIR) not in sys.path:
 
 import streamlit as st
 from ai.narrator import generate_initial_scene, generate_turn_narrative
-from core.combat import step_battle_turn, use_field_first_aid
+from core.combat import advance_to_next_day, perform_night_action, step_battle_turn, use_field_first_aid
 from core.config import BATTLE_CFG, INITIAL_CAMPAIGN, INITIAL_PLAYER, RANK_SPECS, SHOP_ITEMS, get_next_rank_requirement
 from core.enums import EquipSlot, GamePhase, HealthStatus, NpcRole, OrderType, StatType
 from core.generator import generate_battlefield, generate_squad
@@ -197,9 +197,10 @@ def render_battle_view(state: GameState) -> None:
     if state.active_order.order_type != OrderType.NONE:
         st.warning(f"**【上官命令：{state.active_order.issuer_name}】** {state.active_order.description}")
 
-    for entry in st.session_state.battle_logs[-6:]:
-        with st.container(border=True):
+    with st.container(height=500, border=True):
+        for entry in reversed(st.session_state.battle_logs[-12:]):
             st.markdown(entry)
+            st.divider()
 
     st.divider()
 
@@ -239,7 +240,10 @@ def render_battle_view(state: GameState) -> None:
 def render_intermission_view(state: GameState) -> None:
     c = state.campaign
     p = state.player
-    st.success(f"🎉 **{c.name} に勝利！** 部隊は後方陣地へ帰還し、次の戦役までの休養期間（{BATTLE_CFG.intermission_days}日分）に入った。")
+    if c.ally_gauge >= 100.0:
+        st.success(f"🎉 **{c.name} に勝利！** 部隊は後方陣地へ帰還し、次の戦役までの休養期間（{BATTLE_CFG.intermission_days}日分）に入った。")
+    else:
+        st.warning(f"🏳 **{c.name} から戦線撤退。** 部隊は損害を抱えつつ後方陣地へ後退し、再編と休養期間（{BATTLE_CFG.intermission_days}日分）に入った。")
 
     for entry in st.session_state.battle_logs[-3:]:
         with st.container(border=True):
@@ -249,28 +253,28 @@ def render_intermission_view(state: GameState) -> None:
     col1, col2, col3, col4 = st.columns(4)
 
     with col1:
-        if st.button("💤 休養と訓練", use_container_width=True):
+        if st.button("休養と訓練", use_container_width=True):
             evs = perform_camp_activity(state, "rest_train")
             st.session_state.battle_logs.append("#### 陣中行動：休養と訓練\n" + "\n".join(f"- {format_event(e)}" for e in evs))
             save_game(state, st.session_state.battle_logs)
             st.rerun()
 
     with col2:
-        if st.button("📖 従軍書記に読み書きを習う\n(銅貨15枚)", use_container_width=True):
+        if st.button("従軍書記に読み書きを習う\n(銅貨15枚)", use_container_width=True):
             evs = perform_camp_activity(state, "study")
             st.session_state.battle_logs.append("#### 陣中行動：識字学習\n" + "\n".join(f"- {format_event(e)}" for e in evs))
             save_game(state, st.session_state.battle_logs)
             st.rerun()
 
     with col3:
-        if st.button("🍻 酒場で軍曹・戦友と語らう\n(銅貨10枚)", use_container_width=True):
+        if st.button("酒場で軍曹・戦友と語らう\n(銅貨10枚)", use_container_width=True):
             evs = perform_camp_activity(state, "socialize")
             st.session_state.battle_logs.append("#### 陣中行動：陣中交流\n" + "\n".join(f"- {format_event(e)}" for e in evs))
             save_game(state, st.session_state.battle_logs)
             st.rerun()
 
     with col4:
-        if st.button("🏥 軍医の治療を受ける\n(銅貨20枚)", use_container_width=True):
+        if st.button("軍医の治療を受ける\n(銅貨20枚)", use_container_width=True):
             evs = treat_injury_in_camp(state)
             st.session_state.battle_logs.append("#### 陣中行動：軍医の治療\n" + "\n".join(f"- {format_event(e)}" for e in evs))
             save_game(state, st.session_state.battle_logs)
@@ -280,7 +284,7 @@ def render_intermission_view(state: GameState) -> None:
     col_shop, col_rep = st.columns(2)
 
     with col_shop:
-        st.markdown("#### 🛒 輜重隊・物資購入")
+        st.markdown("#### 輜重隊・物資購入")
         for item_name, price in SHOP_ITEMS.items():
             if st.button(f"{item_name} を購入（銅貨 {price} 枚）", key=f"buy_{item_name}", use_container_width=True):
                 evs = buy_shop_item(state, item_name)
@@ -289,7 +293,7 @@ def render_intermission_view(state: GameState) -> None:
                 st.rerun()
 
     with col_rep:
-        st.markdown("#### 🔨 鍛冶屋・装備修理＆補充")
+        st.markdown("#### 鍛冶屋・装備修理＆補充")
         for slot, eq in p.equipment.items():
             if eq.wear > 0 or eq.broken:
                 cost = max(5, eq.wear // 4)
@@ -301,7 +305,7 @@ def render_intermission_view(state: GameState) -> None:
 
         missing_cnt = sum(1 for m in state.squad if m.status == HealthStatus.DEAD)
         if missing_cnt > 0:
-            if st.button(f"👥 欠員補充を要請する（戦死 {missing_cnt} 名分）", use_container_width=True):
+            if st.button(f"欠員補充を要請する（戦死 {missing_cnt} 名分）", use_container_width=True):
                 evs = recruit_squad_replacements(state)
                 st.session_state.battle_logs.append("#### 分隊補充\n" + "\n".join(f"- {format_event(e)}" for e in evs))
                 save_game(state, st.session_state.battle_logs)
@@ -336,6 +340,65 @@ def render_gameover_view(state: GameState) -> None:
         st.rerun()
 
 
+def render_night_camp_view(state: GameState) -> None:
+    c = state.campaign
+    p = state.player
+    st.info(f"🌙 **第{c.day}日・日没（夜営フェーズ）** — 両軍は一時戦線を下げ、篝火を挟んで対峙している。")
+
+    with st.container(height=420, border=True):
+        for entry in reversed(st.session_state.battle_logs[-12:]):
+            st.markdown(entry)
+            st.divider()
+
+    acted = st.session_state.get("night_acted", False)
+    st.subheader("🔥 夜営の過ごし方（1晩1回まで行動可能）")
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+        if st.button("💤 焚き火で休息する\n(疲労-25・体勢回復)", disabled=acted, use_container_width=True):
+            evs = perform_night_action(state, "rest")
+            st.session_state.night_acted = True
+            st.session_state.battle_logs.append("#### 夜営行動：休息\n" + "\n".join(f"- {format_event(e)}" for e in evs))
+            save_game(state, st.session_state.battle_logs)
+            st.rerun()
+
+    with col2:
+        if st.button("👁 夜間歩哨に立つ\n(観察EXP+20・士気+3)", disabled=acted, use_container_width=True):
+            evs = perform_night_action(state, "watch")
+            st.session_state.night_acted = True
+            st.session_state.battle_logs.append("#### 夜営行動：夜間歩哨\n" + "\n".join(f"- {format_event(e)}" for e in evs))
+            save_game(state, st.session_state.battle_logs)
+            st.rerun()
+
+    with col3:
+        can_aid = (not acted) and p.items.get("包帯", 0) > 0 and (p.status != HealthStatus.HEALTHY or p.off_balance)
+        if st.button("🩹 包帯で傷を手当てする\n(包帯1消費)", disabled=not can_aid, use_container_width=True):
+            evs = use_field_first_aid(state)
+            st.session_state.night_acted = True
+            st.session_state.battle_logs.append("#### 夜営行動：応急処置\n" + "\n".join(f"- {format_event(e)}" for e in evs))
+            save_game(state, st.session_state.battle_logs)
+            st.rerun()
+
+    st.divider()
+    col_next, col_retreat = st.columns([3, 1])
+
+    with col_next:
+        if st.button(f"🌅 翌朝の戦列へつく（第{c.day + 1}日へ・食糧1日分消費）", type="primary", use_container_width=True):
+            evs = advance_to_next_day(state)
+            st.session_state.night_acted = False
+            st.session_state.battle_logs.append(f"#### 第{c.day}日 夜明け\n" + "\n".join(f"- {format_event(e)}" for e in evs))
+            save_game(state, st.session_state.battle_logs)
+            st.rerun()
+
+    with col_retreat:
+        if st.button("🏳 夜陰に乗じて撤退する\n(戦線離脱・幕間へ)", use_container_width=True):
+            evs = perform_night_action(state, "retreat")
+            st.session_state.night_acted = False
+            st.session_state.battle_logs.append("#### 戦線撤退\n" + "\n".join(f"- {format_event(e)}" for e in evs))
+            save_game(state, st.session_state.battle_logs)
+            st.rerun()
+
+
 def _load_css() -> None:
     css_path = Path(__file__).resolve().parent / "style.css"
     if css_path.exists():
@@ -353,6 +416,8 @@ def main() -> None:
 
     if state.campaign.phase == GamePhase.BATTLE:
         render_battle_view(state)
+    elif state.campaign.phase == GamePhase.NIGHT_CAMP:
+        render_night_camp_view(state)
     elif state.campaign.phase == GamePhase.INTERMISSION:
         render_intermission_view(state)
     else:

@@ -26,9 +26,11 @@ class OutcomeType(str, Enum):
     FAILURE_WITH_FRICTION = "失敗"
 
 class GamePhase(str, Enum):
-    BATTLE = "戦場フェーズ"
-    INTERMISSION = "陣中・幕間フェーズ"
-    GAME_OVER = "戦死・敗走"
+    BATTLE = "戦闘中"
+    NIGHT_CAMP = "夜営・陣中"
+    INTERMISSION = "幕間（陣中休養）"
+    VICTORY = "戦役勝利"
+    DEFEAT = "敗北・戦死"
 
 class NpcRole(str, Enum):
     NOBLE_OFFICER = "貴族上官"

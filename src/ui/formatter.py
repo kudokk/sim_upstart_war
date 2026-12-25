@@ -93,6 +93,20 @@ def format_event(ev: DomainEvent) -> str:
             return f"【俸給支給】休養期間分の俸給として銅貨 {p['pay']} 枚を受け取った。"
         case "NEXT_CAMPAIGN_DEPLOYED":
             return f"【次期戦役出陣】部隊を再編し、新たな戦地『**{p['name']}**』へ出陣した！"
+        case "NIGHTFALL_REACHED":
+            return f"【日没・第{p['day']}日終了】日が暮れ、両軍は戦線を下げて夜営に入った。"
+        case "NIGHT_REST":
+            return f"【夜営休息】焚き火のそばで身体を休め、疲労が回復した（現在疲労：{p['fatigue']}/100）。"
+        case "NIGHT_WATCH":
+            return f"【夜間歩哨】闇夜の警戒にあたり、観察の経験値と部隊の安心感を得た（部隊士気：{p['morale']}/100）。"
+        case "TACTICAL_RETREAT":
+            return f"【戦線撤退】第{p['day']}日の夜陰に紛れ、部隊をまとめて後方の陣地へ撤退した。"
+        case "NIGHT_EQUIPMENT_ISSUED":
+            return f"【夜間補給】輜重隊から破損した{p['slot']}『{p['name']}』の代替品（官給品・損耗65%）が支給された。"
+        case "NIGHT_SQUAD_REPLACED":
+            return f"【夜間補充】後方の予備隊から新たに {p['count']} 名の補充兵が分隊へ合流した。"
+        case "NIGHT_ENEMY_REINFORCED":
+            return f"【敵軍再編】対岸の帝国軍陣地にも松明の列が近づき、敵前衛に {p['count']} 名の補充兵が送り込まれたようだ。"
         case _:
             return f"【記録】{ev.code}: {p}"
 
