@@ -18,6 +18,25 @@ SYSTEM_PROMPT = """あなたは重厚で泥臭いローファンタジー戦記�
 5. システム用語（DC、ダイス、数値、ゲージ%など）は小説の地の文に直接出さず、戦場の情景として表現すること。
 """
 
+_OUTCOME_FALLBACK_TEMPLATES: dict[OutcomeType, str] = {
+    OutcomeType.CRITICAL_SUCCESS: (
+        "{player_name}は「{action_text}」を完璧な呼吸でやり遂げた。"
+        "{mate_part}迷いのない踏み込みから繰り出された一撃が敵の防御の隙間を突き、目の前の戦列に確かな風穴を開ける。"
+    ),
+    OutcomeType.SUCCESS_WITH_FRICTION: (
+        "{player_name}は泥に足を取られながらも「{action_text}」を押し通した。"
+        "{mate_part}激しい火花と木片が散り、痛みを伴う代償を払いながらも敵兵の圧力をわずかに押し返すことに成功する。"
+    ),
+    OutcomeType.STALEMATE: (
+        "{player_name}は「{action_text}」を試みたが、敵の盾壁も厚く決定打には至らない。"
+        "{mate_part}互いの槍先が火花を散らして噛み合い、息詰まる膠着状態のまま体力だけが削られていく。"
+    ),
+    OutcomeType.FAILURE_WITH_FRICTION: (
+        "{player_name}の「{action_text}」は敵の巧みな盾捌きに阻まれた。"
+        "{mate_part}無理な体勢から反撃を浴び、陣形が押し戻される苦しい展開となる。"
+    ),
+}
+
 def _build_battle_context_snapshot(state: GameState) -> str:
     p = state.player
     c = state.campaign
@@ -91,10 +110,8 @@ def generate_initial_scene(state: GameState) -> str:
     )
 
 
-def generate_turn_narrative(state: GameState, res: TurnResult) -> str:
-    p = state.player
-    c = state.campaign
-    sec = c.sector
+def _format_narrative_prompt(state: GameState, res: TurnResult) -> str:
+    """AI描写生成用のプロンプト文字列を組み立てる"""
     events_summary = (
         "\n".join(f"- {format_event(ev)}" for ev in res.events)
         if res.events
@@ -108,18 +125,60 @@ def generate_turn_narrative(state: GameState, res: TurnResult) -> str:
         extra = " / ".join(x for x in [rb.partner_note, rb.enemy_note] if x)
         roll_notes.append(f"行動{idx}『{rb.sub_action}』[{rb.stat_used.value}]: {status_txt}{fric_txt} {extra}")
 
+    return (
+        f"{_build_battle_context_snapshot(state)}\n\n"
+        f"【今ターンの行動と判定結果】\n"
+        f"プレイヤーの宣言行動: {res.action_text}\n"
+        f"総合結果: {res.outcome.value}\n"
+        f"詳細内訳:\n" + "\n".join(roll_notes) + "\n"
+        f"全体戦況の変化: {res.macro_code}（局地寄与 {res.local_war_impact:+.1f}% / 全体変動 {res.macro_delta:+.1f}% → 現在優勢度 {res.new_ally_gauge}%）\n"
+        f"発生した事実:\n{events_summary}\n\n"
+        "上記の事実（特に協力した仲間の動き、対峙した敵兵の練度や武装、体勢崩れや負傷の有無、左右翼と数千人規模の戦列全体の押し合い）を忠実に反映し、泥臭く臨場感のある戦場描写を書け。"
+    )
+
+
+def _format_macro_fallback(state: GameState, macro_code: str) -> str:
+    """全体戦況コードに応じたローカルフォールバック描写を返す"""
+    sec = state.campaign.sector
+    macro_map = {
+        "MACRO_BREAKTHROUGH": f"遠方では味方主力の鬨の声が上がり、王国軍（残約{sec.ally_total_alive:,}名）が帝国軍の戦列をじわりと押し込み始めている。",
+        "MACRO_ADVANCE": f"戦線全体でも味方がわずかに前へ出ており、{sec.left_flank}・{sec.right_flank}と連動して戦線を保っている。",
+        "MACRO_PUSHED_BACK": f"しかし戦線全体では帝国軍（残約{sec.enemy_total_alive:,}名）の圧力が勝り、周囲の部隊が数歩ずつ押し下げられている。",
+        "MACRO_COLLAPSE": "隣接する中隊が崩れ始め、側面から押し寄せる敵の怒号が戦場全体を重苦しく包み込んでいる。",
+        "MACRO_HOLD": f"周囲の{sec.left_flank}や{sec.right_flank}からも激しい槍撃の音が響き続け、戦線全体の押し合いはなお拮抗している。",
+    }
+    return macro_map.get(macro_code, "")
+
+
+def _generate_narrative_fallback(state: GameState, res: TurnResult) -> str:
+    """AI未接続・エラー時のローカル戦場描写を生成する"""
+    p = state.player
+    alive_mates = [m for m in state.squad if m.status != HealthStatus.DEAD]
+    mate = random.choice(alive_mates) if alive_mates else None
+    mate_part = (
+        f"隣の{mate.name}が{mate.quote}と叫びながら盾を押し当てて支える中、"
+        if mate
+        else "周囲の戦友が倒れ孤独な戦列となる中、"
+    )
+
+    template = _OUTCOME_FALLBACK_TEMPLATES.get(
+        res.outcome, _OUTCOME_FALLBACK_TEMPLATES[OutcomeType.FAILURE_WITH_FRICTION]
+    )
+    core_desc = template.format(
+        player_name=p.name,
+        action_text=res.action_text,
+        mate_part=mate_part,
+    )
+    stance_note = "足元が乱れて体勢を崩しており、次の瞬間が命取りになりかねない。" if p.off_balance else ""
+    macro_desc = _format_macro_fallback(state, res.macro_code)
+    return f"{core_desc} {stance_note}\n\n{macro_desc}".strip()
+
+
+def generate_turn_narrative(state: GameState, res: TurnResult) -> str:
+    """今ターンの戦場描写を生成する（AI優先・失敗時はローカルフォールバック）"""
     client = get_gemini_client()
     if client is not None:
-        prompt = (
-            f"{_build_battle_context_snapshot(state)}\n\n"
-            f"【今ターンの行動と判定結果】\n"
-            f"プレイヤーの宣言行動: {res.action_text}\n"
-            f"総合結果: {res.outcome.value}\n"
-            f"詳細内訳:\n" + "\n".join(roll_notes) + "\n"
-            f"全体戦況の変化: {res.macro_code}（局地寄与 {res.local_war_impact:+.1f}% / 全体変動 {res.macro_delta:+.1f}% → 現在優勢度 {res.new_ally_gauge}%）\n"
-            f"発生した事実:\n{events_summary}\n\n"
-            "上記の事実（特に協力した仲間の動き、対峙した敵兵の練度や武装、体勢崩れや負傷の有無、左右翼と数千人規模の戦列全体の押し合い）を忠実に反映し、泥臭く臨場感のある戦場描写を書け。"
-        )
+        prompt = _format_narrative_prompt(state, res)
         try:
             resp = generate_with_fallback(
                 client,
@@ -133,42 +192,5 @@ def generate_turn_narrative(state: GameState, res: TurnResult) -> str:
                 return resp.text.strip()
         except Exception:
             pass
-    rng = random.Random()
-    alive_mates = [m for m in state.squad if m.status != HealthStatus.DEAD]
-    mate = rng.choice(alive_mates) if alive_mates else None
-    mate_part = (
-        f"隣の{mate.name}が{mate.quote}と叫びながら盾を押し当てて支える中、"
-        if mate
-        else "周囲の戦友が倒れ孤独な戦列となる中、"
-    )
 
-    if res.outcome == OutcomeType.CRITICAL_SUCCESS:
-        core_desc = (
-            f"{p.name}は「{res.action_text}」を完璧な呼吸でやり遂げた。"
-            f"{mate_part}迷いのない踏み込みから繰り出された一撃が敵の防御の隙間を突き、目の前の戦列に確かな風穴を開ける。"
-        )
-    elif res.outcome == OutcomeType.SUCCESS_WITH_FRICTION:
-        core_desc = (
-            f"{p.name}は泥に足を取られながらも「{res.action_text}」を押し通した。"
-            f"{mate_part}激しい火花と木片が散り、痛みを伴う代償を払いながらも敵兵の圧力をわずかに押し返すことに成功する。"
-        )
-    elif res.outcome == OutcomeType.STALEMATE:
-        core_desc = (
-            f"{p.name}は「{res.action_text}」を試みたが、敵の盾壁も厚く決定打には至らない。"
-            f"{mate_part}互いの槍先が火花を散らして噛み合い、息詰まる膠着状態のまま体力だけが削られていく。"
-        )
-    else:
-        core_desc = (
-            f"{p.name}の「{res.action_text}」は敵の巧みな盾捌きに阻まれた。"
-            f"{mate_part}無理な体勢から反撃を浴び、陣形が押し戻される苦しい展開となる。"
-        )
-
-    macro_desc = {
-        "MACRO_BREAKTHROUGH": f"遠方では味方主力の鬨の声が上がり、王国軍（残約{sec.ally_total_alive:,}名）が帝国軍の戦列をじわりと押し込み始めている。",
-        "MACRO_ADVANCE": f"戦線全体でも味方がわずかに前へ出ており、{sec.left_flank}・{sec.right_flank}と連動して戦線を保っている。",
-        "MACRO_PUSHED_BACK": f"しかし戦線全体では帝国軍（残約{sec.enemy_total_alive:,}名）の圧力が勝り、周囲の部隊が数歩ずつ押し下げられている。",
-        "MACRO_COLLAPSE": "隣接する中隊が崩れ始め、側面から押し寄せる敵の怒号が戦場全体を重苦しく包み込んでいる。",
-    }.get(res.macro_code, "")
-
-    stance_note = "足元が乱れて体勢を崩しており、次の瞬間が命取りになりかねない。" if p.off_balance else ""
-    return f"{core_desc} {stance_note}\n\n{macro_desc}".strip()
+    return _generate_narrative_fallback(state, res)

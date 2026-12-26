@@ -8,6 +8,23 @@ from ai.client import generate_with_fallback, get_gemini_client
 from core.enums import HealthStatus, StatType
 from core.models import GameState, SubActionPlan
 
+_ACTION_CLASSIFICATION_RULES: list[tuple[tuple[str, ...], StatType, str]] = [
+    (("拾う", "回収", "奪う", "予備", "遺品"), StatType.OBSERVE, "装備回収"),
+    (("盾", "防ぐ", "受け止め", "守る", "かばう", "庇う"), StatType.SHIELD, "盾壁防御"),
+    (("指示", "命じ", "合図", "鼓舞", "叫ぶ"), StatType.COMMAND, "隊列指揮"),
+    (("陽動", "迂回", "罠", "隙", "挟み", "足元", "連携"), StatType.TACTICS, "戦術機動"),
+    (("観察", "見極め", "探る", "様子", "警戒", "視認"), StatType.OBSERVE, "観察索敵"),
+    (("耐える", "踏ん張", "撤退", "退く", "伏せる"), StatType.ENDURANCE, "持久防衛"),
+    (("突く", "刺す", "斬る", "槍", "攻撃", "踏み込"), StatType.SPEAR, "槍衾突き"),
+]
+
+_TACTICAL_KEYWORDS: tuple[str, ...] = (
+    "密集", "遮蔽", "交代", "2列", "タイミング", "泥", "地形", "霧", "雨",
+    "呼吸", "重ね", "足元", "隙", "懐", "フェイント", "牽制", "拾う", "回収",
+)
+
+_UNREALISTIC_KEYWORDS: tuple[str, ...] = ("単身", "正面突破", "一人で", "無謀")
+
 
 class SubActionSchema(BaseModel):
     sub_action: str = Field(description="分割された1つの具体的な行動内容")
@@ -102,7 +119,8 @@ def parse_action_with_llm(state: GameState, action_text: str) -> list[SubActionP
         return None
 
 
-def parse_action_fallback(state: GameState, action_text: str) -> list[SubActionPlan]:
+def _split_action_chunks(action_text: str, max_chunks: int = 3) -> list[str]:
+    """入力文を接続詞や句読点で最大3つのサブアクションに分割する"""
     chunks = [
         c.strip()
         for c in re.split(r"[、。]|してから|しつつ|して|つつ|ながら", action_text)
@@ -110,51 +128,43 @@ def parse_action_fallback(state: GameState, action_text: str) -> list[SubActionP
     ]
     if not chunks:
         chunks = [action_text.strip() or "戦列を維持して様子を窺う"]
-    chunks = chunks[:3]
+    return chunks[:max_chunks]
 
+
+def _classify_chunk_stat_and_tag(chunk: str) -> tuple[StatType, str]:
+    """サブアクションの文面から最適な能力値と戦術タグを判定する"""
+    for keywords, stat, tag in _ACTION_CLASSIFICATION_RULES:
+        if any(k in chunk for k in keywords):
+            return stat, tag
+    return StatType.SPEAR, "通常戦列維持"
+
+
+def _evaluate_chunk_tactic_and_risk(chunk: str) -> tuple[int, int]:
+    """工夫キーワードによるプラス補正と、無謀キーワードによるDC追加を算出する"""
+    bonus = min(5, sum(1 for k in _TACTICAL_KEYWORDS if k in chunk))
+    unrealistic_pen = 0
+    if any(k in chunk for k in _UNREALISTIC_KEYWORDS):
+        unrealistic_pen = 3
+        bonus = max(-2, bonus - 1)
+    return bonus, unrealistic_pen
+
+
+def _extract_chunk_targets(state: GameState, chunk: str) -> tuple[str, str]:
+    """文中に含まれる生存分隊員名と生存敵兵ラベルを抽出する"""
     alive_mates = [m for m in state.squad if m.status != HealthStatus.DEAD]
     alive_enemies = [e for e in state.campaign.sector.enemy_squad if e.status != HealthStatus.DEAD]
+    partner = next((m.name for m in alive_mates if m.name in chunk), "")
+    target_enemy = next((e.label for e in alive_enemies if e.label in chunk), "")
+    return partner, target_enemy
 
+
+def parse_action_fallback(state: GameState, action_text: str) -> list[SubActionPlan]:
+    """ローカル査定による行動分割・能力判定のオーケストレーター"""
     plans: list[SubActionPlan] = []
-    for chunk in chunks:
-        stat = StatType.SPEAR
-        tag = "通常戦列維持"
-
-        if any(k in chunk for k in ["拾う", "回収", "奪う", "予備", "遺品"]):
-            stat = StatType.OBSERVE
-            tag = "装備回収"
-        if any(k in chunk for k in ["盾", "防ぐ", "受け止め", "守る", "かばう", "庇う"]):
-            stat = StatType.SHIELD
-            tag = "盾壁防御"
-        elif any(k in chunk for k in ["指示", "命じ", "合図", "鼓舞", "叫ぶ", "連携"]):
-            stat = StatType.COMMAND
-            tag = "隊列指揮"
-        elif any(k in chunk for k in ["陽動", "迂回", "罠", "隙", "挟み", "足元", "連携"]):
-            stat = StatType.TACTICS
-            tag = "戦術機動"
-        elif any(k in chunk for k in ["観察", "見極め", "探る", "様子", "警戒", "視認"]):
-            stat = StatType.OBSERVE
-            tag = "観察索敵"
-        elif any(k in chunk for k in ["耐える", "踏ん張", "撤退", "退く", "伏せる"]):
-            stat = StatType.ENDURANCE
-            tag = "持久防衛"
-        elif any(k in chunk for k in ["突く", "刺す", "斬る", "槍", "攻撃", "踏み込"]):
-            stat = StatType.SPEAR
-            tag = "槍衾突き"
-
-        tactical_keywords = [
-            "密集", "遮蔽", "交代", "2列", "タイミング", "泥", "地形", "霧", "雨",
-            "呼吸", "重ね", "足元", "隙", "懐", "フェイント", "牽制", "拾う", "回収",
-        ]
-        bonus = min(5, sum(1 for k in tactical_keywords if k in chunk))
-
-        unrealistic_pen = 0
-        if any(k in chunk for k in ["単身", "正面突破", "一人で", "無謀"]):
-            unrealistic_pen = 3
-            bonus = max(-2, bonus - 1)
-
-        partner = next((m.name for m in alive_mates if m.name in chunk), "")
-        target_enemy = next((e.label for e in alive_enemies if e.label in chunk), "")
+    for chunk in _split_action_chunks(action_text):
+        stat, tag = _classify_chunk_stat_and_tag(chunk)
+        bonus, unrealistic_pen = _evaluate_chunk_tactic_and_risk(chunk)
+        partner, target_enemy = _extract_chunk_targets(state, chunk)
 
         plans.append(
             SubActionPlan(

@@ -30,6 +30,8 @@ class EnemySoldier:
     status: HealthStatus = HealthStatus.HEALTHY
     injury_detail: str = "なし"
     next_move: str = "大盾を構え、槍先を低くして踏み込もうとしている"
+    off_balance: bool = False          # 追加：体勢崩れ状態（次の合でDC-3・狙い目）
+    weakness_hint: str = ""            # 追加：観察能力が高い時に看破できる具体的な隙・弱点
 
 @dataclass
 class BattlefieldSector:
@@ -90,6 +92,7 @@ class Player:
     equipment: dict[EquipSlot, Equipment] = field(default_factory=dict)
     items: dict[str, int | float] = field(default_factory=dict)
     off_balance: bool = False
+    focused_observe: bool = False      # 追加：「観察する」行動をとった次のターンのみ観察眼+2扱い
 
 @dataclass
 class Campaign:

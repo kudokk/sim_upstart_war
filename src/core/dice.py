@@ -2,7 +2,7 @@ import random
 from ai.action_parser import parse_player_action
 from core.config import BATTLE_CFG
 from core.enums import EquipSlot, HealthStatus, StatType
-from core.models import GameState, RollBreakdown, SubActionPlan
+from core.models import GameState, Player, RollBreakdown, SubActionPlan
 
 
 class DiceRoller:
@@ -61,6 +61,51 @@ def _evaluate_partner_contribution(state: GameState, plan: SubActionPlan) -> tup
     return 0, plan.partner_note
 
 
+_COUNTER_PATTERNS: tuple[tuple[tuple[str, ...], tuple[str, ...], str], ...] = (
+    (
+        ("振りかぶり", "大上段", "叩き割"),
+        ("懐", "潜り", "脇", "踏み込", "下から", "胴"),
+        "振りかぶりの隙を突く懐潜り(DC-2)",
+    ),
+    (
+        ("足元", "低く", "下段", "腰を落として"),
+        ("押し下げ", "踏みつけ", "上から", "上段", "頭", "兜", "叩き落"),
+        "前傾姿勢の頭上・槍先制圧(DC-2)",
+    ),
+    (
+        ("投槍", "担ぎ"),
+        ("詰め", "踏み込", "潰", "突っ込", "距離"),
+        "投擲前の無防備な間合い詰め(DC-2)",
+    ),
+    (
+        ("押し割", "体重を浴びせ", "踏み込"),
+        ("受け流", "半身", "いな", "ずらし", "かわ"),
+        "突進の勢いを利用する受け流し(DC-2)",
+    ),
+    (
+        ("盾", "重ね", "固め"),
+        ("弾", "叩き", "隙間", "外", "横", "牽制"),
+        "盾の干渉・隙間を突く崩し(DC-2)",
+    ),
+)
+
+
+def _eval_telegraph_counter(target: EnemySoldier, action_text: str) -> tuple[int, str]:
+    """敵の予備動作や負傷部位に噛み合ったカウンター行動ならDC軽減と理由を返す"""
+    # 1. 負傷部位（右足・左腕など）を直接狙った場合
+    if target.status in (HealthStatus.LIGHT_INJURY, HealthStatus.HEAVY_INJURY) and target.injury_detail != "なし":
+        part = target.injury_detail.replace("の負傷", "").replace("負傷", "")
+        if (part and part in action_text) or any(k in action_text for k in ("傷口", "負傷", "怪我", "弱った", "庇")):
+            return -2, f"負傷箇所（{target.injury_detail}）への追撃(DC-2)"
+
+    # 2. 敵の予備動作に対するカウンター照合
+    for move_keys, counter_keys, label in _COUNTER_PATTERNS:
+        if any(mk in target.next_move for mk in move_keys) and any(ck in action_text for ck in counter_keys):
+            return -2, label
+
+    return 0, ""
+
+
 def _evaluate_enemy_resistance(state: GameState, plan: SubActionPlan) -> tuple[int, str]:
     alive_enemies = [e for e in state.campaign.sector.enemy_squad if e.status != HealthStatus.DEAD]
     if not alive_enemies:
@@ -78,11 +123,21 @@ def _evaluate_enemy_resistance(state: GameState, plan: SubActionPlan) -> tuple[i
         dc_mod -= 2
     elif target.status == HealthStatus.LIGHT_INJURY:
         dc_mod -= 1
+    if target.off_balance:
+        dc_mod -= 3  # 体勢崩れ中の敵は絶好の好機（DC-3）
     if "大盾" in target.weapon or "タワーシールド" in target.weapon:
         dc_mod += 1
 
+    counter_mod, counter_note = _eval_telegraph_counter(target, plan.raw_text)
+    dc_mod += counter_mod
+
+    status_tags = [target.status.value]
+    if target.off_balance:
+        status_tags.append("体勢崩れ")
+    if counter_note:
+        status_tags.append(counter_note)
     unrealistic_str = f" / 無茶補正+{plan.enemy_dc_mod}" if plan.enemy_dc_mod > 0 else ""
-    note = f"対峙:{target.label}（練度{target.skill}・{target.status.value}{unrealistic_str} / 目標DC{dc_mod:+d}）"
+    note = f"対峙:{target.label}（練度{target.skill}・{'/'.join(status_tags)}{unrealistic_str} / 目標DC{dc_mod:+d}）"
     return dc_mod, note
 
 
@@ -98,49 +153,93 @@ def split_and_assess_actions(state: GameState, action_text: str) -> list[SubActi
     return plans
 
 
+_ANTI_TACTIC_EXEMPT_TAGS: frozenset[str] = frozenset({
+    "通常戦列維持", "盾壁防御", "持久防衛", "装備回収",
+})
+
+
+def _calc_condition_penalties(player: Player, morale: int) -> tuple[int, int, int]:
+    """士気・疲労・負傷/体勢崩れによる各修正値を算出する"""
+    if morale >= 75:
+        morale_mod = 1
+    elif morale <= 30:
+        morale_mod = -2
+    elif morale <= 45:
+        morale_mod = -1
+    else:
+        morale_mod = 0
+
+    fatigue_pen = -(player.fatigue // 30)
+
+    injury_pen = 0
+    if player.status == HealthStatus.LIGHT_INJURY:
+        injury_pen -= 2
+    elif player.status == HealthStatus.HEAVY_INJURY:
+        injury_pen -= 5
+    if player.off_balance:
+        injury_pen -= 4
+
+    return morale_mod, fatigue_pen, injury_pen
+
+
+def _calc_equipment_penalty(player: Player) -> int:
+    """盾・主武器の破損や重度損耗によるペナルティを算出する"""
+    penalty = 0
+    for slot in (EquipSlot.SHIELD, EquipSlot.MAIN_WEAPON):
+        eq = player.equipment.get(slot)
+        if eq and (eq.broken or eq.wear >= 85):
+            penalty -= 2
+    return penalty
+
+
+def _calc_anti_tactic_penalty(used_tactics: list[str], tactic_tag: str) -> int:
+    """直近2ターンで同じ戦術を繰り返した場合の対策ペナルティを算出する"""
+    if tactic_tag in _ANTI_TACTIC_EXEMPT_TAGS:
+        return 0
+    recent_same = sum(1 for tag in used_tactics[-2:] if tag == tactic_tag)
+    return min(2, recent_same * 2)
+
+
+def _calc_observe_counter_bonus(player: Player, stat_used: StatType) -> int:
+    """実効観察値に応じた予備動作察知・弱点看破ボーナスを算出する"""
+    eff_observe = player.stats.get(StatType.OBSERVE, 0) + (2 if player.focused_observe else 0)
+    if eff_observe >= 3 and stat_used in (StatType.SPEAR, StatType.SHIELD, StatType.TACTICS):
+        return 2
+    if eff_observe >= 1 and stat_used in (StatType.SHIELD, StatType.ENDURANCE):
+        return 1
+    return 0
+
+
 def evaluate_sub_action(
     roller: DiceRoller,
     state: GameState,
     plan: SubActionPlan,
     order_dc_penalty: int = 0,
 ) -> RollBreakdown:
+    """サブアクションのd20ロールと各種補正を計算し、判定結果の内訳を返す"""
     p = state.player
     c = state.campaign
 
     raw = roller.d20()
     stat_val = p.stats.get(plan.stat_used, 0)
-
-    morale_mod = 1 if c.morale >= 75 else (-2 if c.morale <= 30 else (-1 if c.morale <= 45 else 0))
-    fatigue_pen = -(p.fatigue // 30)
-
-    injury_pen = 0
-    if p.status == HealthStatus.LIGHT_INJURY:
-        injury_pen -= 2
-    elif p.status == HealthStatus.HEAVY_INJURY:
-        injury_pen -= 5
-    if p.off_balance:
-        injury_pen -= 4
-
-    shield_eq = p.equipment.get(EquipSlot.SHIELD)
-    weapon_eq = p.equipment.get(EquipSlot.MAIN_WEAPON)
-    equip_pen = 0
-    if shield_eq and (shield_eq.broken or shield_eq.wear >= 85):
-        equip_pen -= 2
-    if weapon_eq and (weapon_eq.broken or weapon_eq.wear >= 85):
-        equip_pen -= 2
-
-    # 敵の戦術対策は直近2ターンのタグのみ判定し、防御・装備回収は対策対象外にする
-    exempt_tags = {"通常戦列維持", "盾壁防御", "持久防衛", "装備回収"}
-    recent_same = sum(
-        1 for tag in c.used_tactics[-2:] if tag == plan.tactic_tag and tag not in exempt_tags
-    )
-    anti_tactic_pen = min(2, recent_same * 2)
+    morale_mod, fatigue_pen, injury_pen = _calc_condition_penalties(p, c.morale)
+    equip_pen = _calc_equipment_penalty(p)
+    anti_tactic_pen = _calc_anti_tactic_penalty(c.used_tactics, plan.tactic_tag)
+    observe_bonus = _calc_observe_counter_bonus(p, plan.stat_used)
 
     target_dc = BATTLE_CFG.base_dc + plan.enemy_dc_mod + order_dc_penalty + anti_tactic_pen
-    total = raw + stat_val + plan.squad_bonus + plan.tactic_bonus + morale_mod + fatigue_pen + injury_pen + equip_pen
+    total = (
+        raw + stat_val + plan.squad_bonus + plan.tactic_bonus
+        + observe_bonus + morale_mod + fatigue_pen + injury_pen + equip_pen
+    )
 
     success = total >= target_dc
     friction = (target_dc - BATTLE_CFG.friction_band) <= total < (target_dc + 2)
+
+    partner_note = plan.partner_note
+    if observe_bonus > 0:
+        obs_tag = f"観察看破(+{observe_bonus})"
+        partner_note = f"{partner_note} / {obs_tag}" if partner_note else obs_tag
 
     return RollBreakdown(
         sub_action=plan.raw_text,
@@ -159,6 +258,6 @@ def evaluate_sub_action(
         target_dc=target_dc,
         success=success,
         friction=friction,
-        partner_note=plan.partner_note,
+        partner_note=partner_note,
         enemy_note=plan.enemy_note,
     )
