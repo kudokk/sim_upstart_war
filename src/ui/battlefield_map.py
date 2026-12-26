@@ -6,6 +6,19 @@ from core.enums import HealthStatus
 from core.models import EnemySoldier, GameState
 
 
+def _pad_visual(text: str, width: int) -> str:
+    """全角(2幅)・半角(1幅)を考慮して指定幅で切り詰め＆スペース埋めを行う"""
+    cur = 0
+    out: list[str] = []
+    for ch in text:
+        w = 2 if unicodedata.east_asian_width(ch) in ("F", "W", "A") else 1
+        if cur + w > width:
+            break
+        out.append(ch)
+        cur += w
+    return "".join(out) + (" " * max(0, width - cur))
+
+
 def _extract_raw_posture(e: EnemySoldier) -> str:
     """観察0のプレイヤーにも肉眼で見える『物理的な体勢・兆候』だけを抽出する"""
     if e.status == HealthStatus.HEAVY_INJURY:
@@ -27,6 +40,19 @@ def _extract_raw_posture(e: EnemySoldier) -> str:
     return f"{e.weapon}を正面に構え、こちらの出方を窺いながらじりじりと間合いを詰めている"
 
 
+def _infer_weakness_from_move(next_move: str) -> str:
+    """敵の予備動作テキストから弱点ヒントを推論する"""
+    if any(k in next_move for k in ["振りかぶり", "大上段", "叩き割"]):
+        return "振りかぶった脇腹と懐がガラ空き。一歩踏み込めば体勢を崩せる"
+    if any(k in next_move for k in ["足元", "低く", "下段", "腰を落として"]):
+        return "重心が前に傾いている。盾で槍先を押し下げれば前につんのめる"
+    if any(k in next_move for k in ["盾", "重ね", "固め", "押し割"]):
+        return "盾に意識が集中している。槍の柄で盾の端を弾けば隙間が空く"
+    if any(k in next_move for k in ["投槍", "担ぎ"]):
+        return "投擲の構えで防御が薄い。一気に間合いを詰めれば行動を潰せる"
+    return "踏み込みの瞬間に軸足が浮く。タイミングを合わせて突き返せば崩せる"
+
+
 def format_enemy_telegraph(e: EnemySoldier, effective_observe: int) -> str:
     """主人公の実効観察値に応じて、敵の予備動作の見え方（解像度）を変化させる"""
     ob_tag = "【⚠️体勢崩れ（好機 DC-3）】" if e.off_balance else ""
@@ -39,19 +65,6 @@ def format_enemy_telegraph(e: EnemySoldier, effective_observe: int) -> str:
 
     hint = e.weakness_hint or _infer_weakness_from_move(e.next_move)
     return f"{ob_tag}{e.next_move} 【看破：{hint}】"
-
-
-def _pad_visual(text: str, width: int) -> str:
-    """全角(2幅)・半角(1幅)を考慮して指定幅で切り詰め＆スペース埋めを行う"""
-    cur = 0
-    out: list[str] = []
-    for ch in text:
-        w = 2 if unicodedata.east_asian_width(ch) in ("F", "W", "A") else 1
-        if cur + w > width:
-            break
-        out.append(ch)
-        cur += w
-    return "".join(out) + (" " * max(0, width - cur))
 
 
 def build_tactical_aa(state: GameState) -> str:
